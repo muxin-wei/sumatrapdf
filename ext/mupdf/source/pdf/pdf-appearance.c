@@ -1626,6 +1626,167 @@ pdf_write_stamp_appearance(fz_context *ctx, pdf_annot *annot, fz_buffer *buf, fz
 		pdf_write_stamp_appearance_rubber(ctx, annot, buf, rect, bbox, matrix, res);
 }
 
+/* SumatraPDF: map common Unicode math/arrow/dingbat symbols to Base14 Symbol
+ * and ZapfDingbats codes, and box-drawing/geometric symbols to UniGB-UTF16-H
+ * (Song) so FreeText/widget appearances don't replace them with '?'. */
+static int
+unicode_to_symbol(int u)
+{
+	switch (u)
+	{
+	case 0x00AC: return 0xD8;
+	case 0x00B0: return 0xB0;
+	case 0x00B1: return 0xB1;
+	case 0x00D7: return 0xB4;
+	case 0x00F7: return 0xB8;
+	case 0x2022: return 0xB7;
+	case 0x2026: return 0xBC;
+	case 0x2032: return 0xA2;
+	case 0x2033: return 0xB2;
+	case 0x2044: return 0xA4;
+	case 0x2190: return 0xAC;
+	case 0x2191: return 0xAD;
+	case 0x2192: return 0xAE;
+	case 0x2193: return 0xAF;
+	case 0x2194: return 0xAB;
+	case 0x21D0: return 0xDC;
+	case 0x21D1: return 0xDD;
+	case 0x21D2: return 0xDE;
+	case 0x21D3: return 0xDF;
+	case 0x21D4: return 0xDB;
+	case 0x2200: return 0x22;
+	case 0x2202: return 0xB6;
+	case 0x2203: return 0x24;
+	case 0x2205: return 0xC6;
+	case 0x2206: return 0x44;
+	case 0x2207: return 0xD1;
+	case 0x2208: return 0xCE;
+	case 0x2209: return 0xCF;
+	case 0x220F: return 0xD5;
+	case 0x2211: return 0xE5;
+	case 0x2212: return 0x2D;
+	case 0x2217: return 0x2A;
+	case 0x221A: return 0xD6;
+	case 0x221D: return 0xB5;
+	case 0x221E: return 0xA5;
+	case 0x2220: return 0xD0;
+	case 0x2227: return 0xD9;
+	case 0x2228: return 0xDA;
+	case 0x2229: return 0xC7;
+	case 0x222A: return 0xC8;
+	case 0x222B: return 0xF2;
+	case 0x2234: return 0x5C;
+	case 0x223C: return 0x7E;
+	case 0x2245: return 0x40;
+	case 0x2248: return 0xBB;
+	case 0x2260: return 0xB9;
+	case 0x2261: return 0xBA;
+	case 0x2264: return 0xA3;
+	case 0x2265: return 0xB3;
+	case 0x2282: return 0xCC;
+	case 0x2283: return 0xC9;
+	case 0x2284: return 0xCB;
+	case 0x2286: return 0xCD;
+	case 0x2287: return 0xCA;
+	case 0x2295: return 0xC5;
+	case 0x2297: return 0xC4;
+	case 0x22A5: return 0x5E;
+	case 0x22C5: return 0xD7;
+	case 0x25CA: return 0xE0;
+	case 0x2660: return 0xAA;
+	case 0x2663: return 0xA7;
+	case 0x2665: return 0xA9;
+	case 0x2666: return 0xA8;
+	default: return -1;
+	}
+}
+
+static int
+unicode_to_zapf_dingbats(int u)
+{
+	switch (u)
+	{
+	case 0x25A0: return 0x6E;
+	case 0x25B2: return 0x73;
+	case 0x25BC: return 0x74;
+	case 0x25C6: return 0x75;
+	case 0x25CF: return 0x6C;
+	case 0x2605: return 0x48;
+	case 0x2606: return 0x49;
+	case 0x2713: return 0x33;
+	case 0x2714: return 0x34;
+	case 0x2715: return 0x35;
+	case 0x2716: return 0x36;
+	case 0x2717: return 0x37;
+	case 0x2718: return 0x38;
+	case 0x2726: return 0x46;
+	case 0x2727: return 0x47;
+	case 0x272E: return 0x4E;
+	case 0x272F: return 0x4F;
+	case 0x2794: return 0xD4;
+	case 0x279C: return 0xDC;
+	case 0x27A4: return 0xE4;
+	default: return -1;
+	}
+}
+
+static int
+unicode_in_hans_symbol(int u)
+{
+	if ((u >= 0x2500 && u <= 0x254B) || (u >= 0x2550 && u <= 0x2573))
+		return 1;
+	if ((u >= 0x2581 && u <= 0x258F) || (u >= 0x2593 && u <= 0x2595))
+		return 1;
+	if (u == 0x25A0 || u == 0x25A1 || u == 0x25B2 || u == 0x25B3 ||
+		u == 0x25BC || u == 0x25BD || u == 0x25C6 || u == 0x25C7 ||
+		u == 0x25CB || u == 0x25CE || u == 0x25CF ||
+		(u >= 0x25E2 && u <= 0x25E5))
+		return 1;
+	if (u == 0x2605 || u == 0x2606 || u == 0x2609)
+		return 1;
+	if ((u >= 0x2170 && u <= 0x2179) || (u >= 0x2196 && u <= 0x2199) ||
+		u == 0x2105 || u == 0x2109 || u == 0x2121)
+		return 1;
+	if (u == 0x2215 || u == 0x221F || u == 0x2223 || u == 0x2252 ||
+		u == 0x2266 || u == 0x2267 || u == 0x2295 || u == 0x22BF)
+		return 1;
+	if ((u >= 0x2010 && u <= 0x2015) || u == 0x2025 || u == 0x2035)
+		return 1;
+	return 0;
+}
+
+static void
+add_symbolic_font(fz_context *ctx, pdf_document *doc, pdf_obj *res_font, const char *resname, const char *basefont)
+{
+	pdf_obj *fobj;
+	if (pdf_dict_gets(ctx, res_font, resname))
+		return;
+	fobj = pdf_add_new_dict(ctx, doc, 3);
+	fz_try(ctx)
+	{
+		pdf_dict_put(ctx, fobj, PDF_NAME(Type), PDF_NAME(Font));
+		pdf_dict_put(ctx, fobj, PDF_NAME(Subtype), PDF_NAME(Type1));
+		pdf_dict_put_name(ctx, fobj, PDF_NAME(BaseFont), basefont);
+		pdf_dict_puts_drop(ctx, res_font, resname, pdf_add_object(ctx, doc, fobj));
+	}
+	fz_always(ctx)
+		pdf_drop_obj(ctx, fobj);
+	fz_catch(ctx)
+		fz_rethrow(ctx);
+}
+
+/* SumatraPDF: ENC_LATIN2 (CP-1250 Central European Latin) added for #5404 */
+enum { ENC_LATIN = 1, ENC_LATIN2, ENC_GREEK, ENC_CYRILLIC, ENC_SYMBOL, ENC_ZAPFDINGBATS, ENC_KOREAN, ENC_JAPANESE, ENC_HANT, ENC_HANS };
+
+static int
+cjk_enc_has_unicode(fz_context *ctx, int enc, int u);
+
+static int
+detect_han_enc(fz_text_language lang, const char *text, const char *end);
+
+static int
+resolve_han_enc(fz_context *ctx, int base_han_enc, int u);
+
 static void
 add_required_fonts(fz_context *ctx, pdf_document *doc, pdf_obj *res_font,
 	fz_text_language lang, fz_font *font, const char *fontname, const char *text)
@@ -1637,22 +1798,59 @@ add_required_fonts(fz_context *ctx, pdf_document *doc, pdf_obj *res_font,
 	int add_latin2 = 0; /* SumatraPDF: CP-1250 fallback font, #5404 */
 	int add_greek = 0;
 	int add_cyrillic = 0;
+	int add_symb = 0;
+	int add_zadb = 0;
 	int add_korean = 0;
 	int add_japanese = 0;
-	int add_bopomofo = 0;
-	int add_han = 0;
-	int add_hans = 0;
 	int add_hant = 0;
+	int add_hans = 0;
+	int base_han_enc = detect_han_enc(lang, text, NULL);
 
 	while (*text)
 	{
-		int c;
+		int c, script;
 		text += fz_chartorune(&c, text);
-		switch (ucdn_get_script(c))
+		script = ucdn_get_script(c);
+
+		// halfwidth and fullwidth forms
+		if (c >= 0xff01 && c <= 0xffee)
+			script = UCDN_SCRIPT_HAN;
+
+		// cjk symbols and punctuation
+		if (c >= 0x3000 && c <= 0x303f)
+			script = UCDN_SCRIPT_HAN;
+
+		switch (script)
 		{
-		default: add_latin = 1; /* for fallback bullet character */ break;
-		case UCDN_SCRIPT_COMMON: break;
-		case UCDN_SCRIPT_INHERITED: break;
+		default:
+			if (unicode_to_symbol(c) >= 0)
+				add_symb = 1;
+			else if (unicode_to_zapf_dingbats(c) >= 0)
+				add_zadb = 1;
+			else if (unicode_in_hans_symbol(c))
+				add_hans = 1;
+			else
+				add_latin = 1; /* for fallback bullet character */
+			break;
+		case UCDN_SCRIPT_COMMON:
+		case UCDN_SCRIPT_INHERITED:
+			if (fz_windows_1252_from_unicode(c) >= 0)
+			{
+				if (c >= 0x20)
+					add_latin = 1;
+				break;
+			}
+			if (fz_windows_1250_from_unicode(c) >= 0)
+				add_latin2 = 1;
+			else if (unicode_to_symbol(c) >= 0)
+				add_symb = 1;
+			else if (unicode_to_zapf_dingbats(c) >= 0)
+				add_zadb = 1;
+			else if (unicode_in_hans_symbol(c))
+				add_hans = 1;
+			else
+				add_latin = 1;
+			break;
 		case UCDN_SCRIPT_LATIN:
 			/* SumatraPDF: route CP-1250-only letters to the LATIN2 font (#5404) */
 			if (fz_windows_1252_from_unicode(c) < 0 && fz_windows_1250_from_unicode(c) >= 0)
@@ -1665,43 +1863,31 @@ add_required_fonts(fz_context *ctx, pdf_document *doc, pdf_obj *res_font,
 		case UCDN_SCRIPT_HANGUL: add_korean = 1; break;
 		case UCDN_SCRIPT_HIRAGANA: add_japanese = 1; break;
 		case UCDN_SCRIPT_KATAKANA: add_japanese = 1; break;
-		case UCDN_SCRIPT_BOPOMOFO: add_bopomofo = 1; break;
-		case UCDN_SCRIPT_HAN: add_han = 1; break;
-		}
-
-		// halfwidth and fullwidth forms
-		if (c >= 0xff01 && c <= 0xffee)
-			add_han = 1;
-
-		// cjk symbols and punctuation
-		if (c >= 0x3000 && c <= 0x303f)
-			add_han = 1;
-	}
-
-	if (add_han)
-	{
-		switch (lang)
-		{
-		case FZ_LANG_ko: add_korean = 1; break;
-		default: /* fall through */
-		case FZ_LANG_ja: add_japanese = 1; break;
-		case FZ_LANG_zh: /* fall through */
-		case FZ_LANG_zh_Hant: add_hant = 1; break;
-		case FZ_LANG_zh_Hans: add_hans = 1; break;
+		case UCDN_SCRIPT_BOPOMOFO:
+			if (lang == FZ_LANG_zh_Hans)
+				add_hans = 1;
+			else
+				add_hant = 1;
+			break;
+		case UCDN_SCRIPT_HAN:
+			switch (resolve_han_enc(ctx, base_han_enc, c))
+			{
+			case ENC_KOREAN: add_korean = 1; break;
+			case ENC_JAPANESE: add_japanese = 1; break;
+			case ENC_HANT: add_hant = 1; break;
+			default: add_hans = 1; break;
+			}
+			break;
 		}
 	}
 
-	if (add_bopomofo)
-	{
-		if (lang == FZ_LANG_zh_Hans)
-			add_hans = 1;
-		else
-			add_hant = 1;
-	}
-
-	if (!add_greek && !add_cyrillic && !add_korean && !add_japanese && !add_hant && !add_hans)
+	if (!add_greek && !add_cyrillic && !add_korean && !add_japanese && !add_hant && !add_hans && !add_symb && !add_zadb)
 		add_latin = 1;
 
+	if (add_symb)
+		add_symbolic_font(ctx, doc, res_font, "Symb", "Symbol");
+	if (add_zadb)
+		add_symbolic_font(ctx, doc, res_font, "ZaDb", "ZapfDingbats");
 	if (add_latin)
 	{
 		if (!pdf_dict_gets(ctx, res_font, fontname))
@@ -1734,28 +1920,28 @@ add_required_fonts(fz_context *ctx, pdf_document *doc, pdf_obj *res_font,
 	{
 		cjk_font = fz_new_cjk_font(ctx, FZ_ADOBE_KOREA);
 		pdf_dict_puts_drop(ctx, res_font, "Batang",
-			pdf_add_cjk_font(ctx, doc, font, FZ_ADOBE_KOREA, 0, 1));
+			pdf_add_cjk_font(ctx, doc, cjk_font, FZ_ADOBE_KOREA, 0, 1));
 		fz_drop_font(ctx, cjk_font);
 	}
 	if (add_japanese && !pdf_dict_gets(ctx, res_font, "Mincho"))
 	{
 		cjk_font = fz_new_cjk_font(ctx, FZ_ADOBE_JAPAN);
 		pdf_dict_puts_drop(ctx, res_font, "Mincho",
-			pdf_add_cjk_font(ctx, doc, font, FZ_ADOBE_JAPAN, 0, 1));
+			pdf_add_cjk_font(ctx, doc, cjk_font, FZ_ADOBE_JAPAN, 0, 1));
 		fz_drop_font(ctx, cjk_font);
 	}
 	if (add_hant && !pdf_dict_gets(ctx, res_font, "Ming"))
 	{
 		cjk_font = fz_new_cjk_font(ctx, FZ_ADOBE_CNS);
 		pdf_dict_puts_drop(ctx, res_font, "Ming",
-			pdf_add_cjk_font(ctx, doc, font, FZ_ADOBE_CNS, 0, 1));
+			pdf_add_cjk_font(ctx, doc, cjk_font, FZ_ADOBE_CNS, 0, 1));
 		fz_drop_font(ctx, cjk_font);
 	}
 	if (add_hans && !pdf_dict_gets(ctx, res_font, "Song"))
 	{
 		cjk_font = fz_new_cjk_font(ctx, FZ_ADOBE_GB);
 		pdf_dict_puts_drop(ctx, res_font, "Song",
-			pdf_add_cjk_font(ctx, doc, font, FZ_ADOBE_GB, 0, 1));
+			pdf_add_cjk_font(ctx, doc, cjk_font, FZ_ADOBE_GB, 0, 1));
 		fz_drop_font(ctx, cjk_font);
 	}
 }
@@ -1776,31 +1962,134 @@ static int find_initial_script(const char *text)
 	return script;
 }
 
-/* SumatraPDF: ENC_LATIN2 (CP-1250 Central European Latin) added for #5404 */
-enum { ENC_LATIN = 1, ENC_LATIN2, ENC_GREEK, ENC_CYRILLIC, ENC_KOREAN, ENC_JAPANESE, ENC_HANT, ENC_HANS };
-
 struct text_walk_state
 {
 	const char *text, *end;
 	fz_font *font;
 	fz_text_language lang;
-	int enc, u, c, n, last_script;
+	int enc, u, c, n, last_script, han_enc;
 	float w;
 };
 
-static void init_text_walk(fz_context *ctx, struct text_walk_state *state, fz_text_language lang, fz_font *font, const char *text, const char *end)
+static int cjk_enc_has_unicode(fz_context *ctx, int enc, int u)
+{
+	const char *cmap_name;
+	int ordering;
+	pdf_cmap *cmap;
+	unsigned int cpt;
+	fz_font *cf = NULL;
+	int ok = 0;
+
+	switch (enc)
+	{
+	case ENC_KOREAN: cmap_name = "UniKS-UTF16-H"; ordering = FZ_ADOBE_KOREA; break;
+	case ENC_JAPANESE: cmap_name = "UniJIS-UTF16-H"; ordering = FZ_ADOBE_JAPAN; break;
+	case ENC_HANT: cmap_name = "UniCNS-UTF16-H"; ordering = FZ_ADOBE_CNS; break;
+	case ENC_HANS: cmap_name = "UniGB-UTF16-H"; ordering = FZ_ADOBE_GB; break;
+	default: return 0;
+	}
+
+	if (u <= 0xFFFF)
+	{
+		cpt = (unsigned int)u;
+	}
+	else
+	{
+		unsigned int v = (unsigned int)(u - 0x10000);
+		unsigned int hi = 0xD800 + (v >> 10);
+		unsigned int lo = 0xDC00 + (v & 0x3FF);
+		cpt = (hi << 16) | lo;
+	}
+
+	cmap = pdf_load_system_cmap(ctx, cmap_name);
+	if (pdf_lookup_cmap(cmap, cpt) < 0)
+		return 0;
+
+	fz_var(cf);
+	fz_try(ctx)
+	{
+		cf = fz_new_cjk_font(ctx, ordering);
+		ok = fz_encode_character(ctx, cf, u) > 0;
+	}
+	fz_always(ctx)
+		fz_drop_font(ctx, cf);
+	fz_catch(ctx)
+		ok = 1;
+
+	return ok;
+}
+
+static int resolve_han_enc(fz_context *ctx, int base_han_enc, int u)
+{
+	static const int fallbacks[] = { ENC_HANS, ENC_HANT, ENC_JAPANESE, ENC_KOREAN };
+	int i;
+	if (cjk_enc_has_unicode(ctx, base_han_enc, u))
+		return base_han_enc;
+	for (i = 0; i < (int)nelem(fallbacks); i++)
+	{
+		if (fallbacks[i] != base_han_enc && cjk_enc_has_unicode(ctx, fallbacks[i], u))
+			return fallbacks[i];
+	}
+	return base_han_enc;
+}
+
+static int detect_han_enc(fz_text_language lang, const char *text, const char *end)
+{
+	int has_kana = 0, has_hangul = 0, has_bopomofo = 0;
+	if (!end)
+		end = text + strlen(text);
+	switch (lang)
+	{
+	case FZ_LANG_ko: return ENC_KOREAN;
+	case FZ_LANG_ja: return ENC_JAPANESE;
+	case FZ_LANG_zh_Hant: return ENC_HANT;
+	case FZ_LANG_zh:
+	case FZ_LANG_zh_Hans:
+		return ENC_HANS;
+	default:
+		break;
+	}
+	while (text < end)
+	{
+		int c;
+		text += fz_chartorune(&c, text);
+		switch (ucdn_get_script(c))
+		{
+		case UCDN_SCRIPT_HIRAGANA:
+		case UCDN_SCRIPT_KATAKANA:
+			has_kana = 1;
+			break;
+		case UCDN_SCRIPT_HANGUL:
+			has_hangul = 1;
+			break;
+		case UCDN_SCRIPT_BOPOMOFO:
+			has_bopomofo = 1;
+			break;
+		}
+	}
+	if (has_kana)
+		return ENC_JAPANESE;
+	if (has_hangul)
+		return ENC_KOREAN;
+	if (has_bopomofo)
+		return ENC_HANT;
+	return ENC_HANS;
+}
+
+static void init_text_walk(fz_context *ctx, struct text_walk_state *state, fz_text_language lang, fz_font *font, const char *text, const char *end, int han_enc)
 {
 	state->text = text;
 	state->end = end ? end : text + strlen(text);
 	state->lang = lang;
 	state->font = font;
 	state->last_script = find_initial_script(text);
+	state->han_enc = han_enc > 0 ? han_enc : detect_han_enc(lang, text, state->end);
 	state->n = 0;
 }
 
 static int next_text_walk(fz_context *ctx, struct text_walk_state *state)
 {
-	int script, g;
+	int script, g, sym;
 
 	state->text += state->n;
 	if (state->text >= state->end)
@@ -1821,12 +2110,74 @@ static int next_text_walk(fz_context *ctx, struct text_walk_state *state)
 		script = UCDN_SCRIPT_HAN;
 
 	if (script == UCDN_SCRIPT_COMMON || script == UCDN_SCRIPT_INHERITED)
-		script = state->last_script;
+	{
+		if (state->u >= 0x20 && state->u <= 0x7E)
+		{
+			if (!state->font || fz_encode_character(ctx, state->font, state->u) > 0)
+				script = UCDN_SCRIPT_LATIN;
+			else
+				script = state->last_script;
+		}
+		else if (state->u < 0x20)
+		{
+			script = state->last_script;
+		}
+		else if (fz_windows_1252_from_unicode(state->u) >= 0)
+		{
+			script = UCDN_SCRIPT_LATIN;
+		}
+		else if (fz_windows_1250_from_unicode(state->u) >= 0)
+		{
+			script = UCDN_SCRIPT_LATIN;
+		}
+		else if ((sym = unicode_to_symbol(state->u)) >= 0)
+		{
+			state->enc = ENC_SYMBOL;
+			state->c = sym;
+			goto measure_symbol;
+		}
+		else if ((sym = unicode_to_zapf_dingbats(state->u)) >= 0)
+		{
+			state->enc = ENC_ZAPFDINGBATS;
+			state->c = sym;
+			goto measure_dingbats;
+		}
+		else if (unicode_in_hans_symbol(state->u))
+		{
+			state->enc = ENC_HANS;
+			state->c = state->u;
+			state->w = 1;
+			return 1;
+		}
+		else
+		{
+			script = state->last_script;
+		}
+	}
 	state->last_script = script;
 
 	switch (script)
 	{
 	default:
+		if ((sym = unicode_to_symbol(state->u)) >= 0)
+		{
+			state->enc = ENC_SYMBOL;
+			state->c = sym;
+			goto measure_symbol;
+		}
+		if ((sym = unicode_to_zapf_dingbats(state->u)) >= 0)
+		{
+			state->enc = ENC_ZAPFDINGBATS;
+			state->c = sym;
+			goto measure_dingbats;
+		}
+		if (unicode_in_hans_symbol(state->u))
+		{
+			state->enc = ENC_HANS;
+			state->c = state->u;
+			state->w = 1;
+			return 1;
+		}
 		state->enc = ENC_LATIN;
 		state->c = REPLACEMENT;
 		break;
@@ -1869,15 +2220,7 @@ static int next_text_walk(fz_context *ctx, struct text_walk_state *state)
 		state->c = state->u;
 		break;
 	case UCDN_SCRIPT_HAN:
-		switch (state->lang)
-		{
-		case FZ_LANG_ko: state->enc = ENC_KOREAN; break;
-		default: /* fall through */
-		case FZ_LANG_ja: state->enc = ENC_JAPANESE; break;
-		case FZ_LANG_zh: /* fall through */
-		case FZ_LANG_zh_Hant: state->enc = ENC_HANT; break;
-		case FZ_LANG_zh_Hans: state->enc = ENC_HANS; break;
-		}
+		state->enc = resolve_han_enc(ctx, state->han_enc, state->u);
 		state->c = state->u;
 		break;
 	}
@@ -1885,6 +2228,25 @@ static int next_text_walk(fz_context *ctx, struct text_walk_state *state)
 	/* TODO: check that character is encodable with ENC_KOREAN/etc */
 	if (state->c < 0)
 	{
+		if ((sym = unicode_to_symbol(state->u)) >= 0)
+		{
+			state->enc = ENC_SYMBOL;
+			state->c = sym;
+			goto measure_symbol;
+		}
+		if ((sym = unicode_to_zapf_dingbats(state->u)) >= 0)
+		{
+			state->enc = ENC_ZAPFDINGBATS;
+			state->c = sym;
+			goto measure_dingbats;
+		}
+		if (unicode_in_hans_symbol(state->u))
+		{
+			state->enc = ENC_HANS;
+			state->c = state->u;
+			state->w = 1;
+			return 1;
+		}
 		state->enc = ENC_LATIN;
 		state->c = REPLACEMENT;
 	}
@@ -1903,6 +2265,24 @@ static int next_text_walk(fz_context *ctx, struct text_walk_state *state)
 	}
 
 	return 1;
+
+measure_symbol:
+	{
+		fz_font *sf = fz_new_base14_font(ctx, "Symbol");
+		g = fz_encode_character(ctx, sf, state->u);
+		state->w = g > 0 ? fz_advance_glyph(ctx, sf, g, 0) : 0.75f;
+		fz_drop_font(ctx, sf);
+	}
+	return 1;
+
+measure_dingbats:
+	{
+		fz_font *df = fz_new_base14_font(ctx, "ZapfDingbats");
+		g = fz_encode_character(ctx, df, state->u);
+		state->w = g > 0 ? fz_advance_glyph(ctx, df, g, 0) : 0.78f;
+		fz_drop_font(ctx, df);
+	}
+	return 1;
 }
 
 static float
@@ -1910,7 +2290,7 @@ measure_string(fz_context *ctx, fz_text_language lang, fz_font *font, const char
 {
 	struct text_walk_state state;
 	float w = 0;
-	init_text_walk(ctx, &state, lang, font, a, NULL);
+	init_text_walk(ctx, &state, lang, font, a, NULL, 0);
 	while (next_text_walk(ctx, &state))
 		w += state.w;
 	return w;
@@ -1918,12 +2298,12 @@ measure_string(fz_context *ctx, fz_text_language lang, fz_font *font, const char
 
 
 static float
-break_string(fz_context *ctx, fz_text_language lang, fz_font *font, float size, const char *text, const char **endp, float maxw)
+break_string(fz_context *ctx, fz_text_language lang, fz_font *font, float size, const char *text, const char **endp, float maxw, int han_enc)
 {
 	struct text_walk_state state;
 	const char *space = NULL;
 	float space_x, x = 0;
-	init_text_walk(ctx, &state, lang, font, text, NULL);
+	init_text_walk(ctx, &state, lang, font, text, NULL, han_enc);
 	while (next_text_walk(ctx, &state))
 	{
 		if (state.u == '\n' || state.u == '\r')
@@ -1942,11 +2322,11 @@ break_string(fz_context *ctx, fz_text_language lang, fz_font *font, float size, 
 
 static void
 write_string(fz_context *ctx, fz_buffer *buf,
-	fz_text_language lang, fz_font *font, const char *fontname, float size, const char *text, const char *end)
+	fz_text_language lang, fz_font *font, const char *fontname, float size, const char *text, const char *end, int han_enc)
 {
 	struct text_walk_state state;
 	int last_enc = 0;
-	init_text_walk(ctx, &state, lang, font, text, end);
+	init_text_walk(ctx, &state, lang, font, text, end, han_enc);
 	while (next_text_walk(ctx, &state))
 	{
 		if (state.enc != last_enc)
@@ -1966,6 +2346,8 @@ write_string(fz_context *ctx, fz_buffer *buf,
 			case ENC_LATIN2: fz_append_printf(ctx, buf, "/%sCE %g Tf\n", fontname, size); break; /* SumatraPDF: #5404 */
 			case ENC_GREEK: fz_append_printf(ctx, buf, "/%sGRK %g Tf\n", fontname, size); break;
 			case ENC_CYRILLIC: fz_append_printf(ctx, buf, "/%sCYR %g Tf\n", fontname, size); break;
+			case ENC_SYMBOL: fz_append_printf(ctx, buf, "/Symb %g Tf\n", size); break;
+			case ENC_ZAPFDINGBATS: fz_append_printf(ctx, buf, "/ZaDb %g Tf\n", size); break;
 			case ENC_KOREAN: fz_append_printf(ctx, buf, "/Batang %g Tf\n", size); break;
 			case ENC_JAPANESE: fz_append_printf(ctx, buf, "/Mincho %g Tf\n", size); break;
 			case ENC_HANT: fz_append_printf(ctx, buf, "/Ming %g Tf\n", size); break;
@@ -1985,6 +2367,11 @@ write_string(fz_context *ctx, fz_buffer *buf,
 			if (state.c == '(' || state.c == ')' || state.c == '\\')
 				fz_append_byte(ctx, buf, '\\');
 			fz_append_byte(ctx, buf, state.c);
+		}
+		else if (state.c > 0xFFFF)
+		{
+			int u = state.c - 0x10000;
+			fz_append_printf(ctx, buf, "%04x%04x", 0xD800 + (u >> 10), 0xDC00 + (u & 0x3FF));
 		}
 		else
 		{
@@ -2010,9 +2397,10 @@ write_string_with_quadding(fz_context *ctx, fz_buffer *buf,
 {
 	const char *b;
 	float px = 0, x = 0, w;
+	int han_enc = detect_han_enc(lang, a, NULL);
 	while (*a)
 	{
-		w = break_string(ctx, lang, font, size, a, &b, maxw);
+		w = break_string(ctx, lang, font, size, a, &b, maxw, han_enc);
 		if (b > a)
 		{
 			if (q == 0)
@@ -2023,9 +2411,9 @@ write_string_with_quadding(fz_context *ctx, fz_buffer *buf,
 				x = (maxw - w);
 			fz_append_printf(ctx, buf, "%g %g Td\n", x - px, -lineheight);
 			if (b[-1] == '\n' || b[-1] == '\r')
-				write_string(ctx, buf, lang, font, fontname, size, a, b-1);
+				write_string(ctx, buf, lang, font, fontname, size, a, b-1, han_enc);
 			else
-				write_string(ctx, buf, lang, font, fontname, size, a, b);
+				write_string(ctx, buf, lang, font, fontname, size, a, b, han_enc);
 			if (b[-1] == '\r' && b[0] == '\n')
 				++b;
 			a = b;
@@ -2043,7 +2431,7 @@ write_comb_string(fz_context *ctx, fz_buffer *buf,
 	int last_enc = 0;
 	float pad, carry = 0;
 
-	init_text_walk(ctx, &state, lang, font, text, text + strlen(text));
+	init_text_walk(ctx, &state, lang, font, text, text + strlen(text), 0);
 
 	while (next_text_walk(ctx, &state))
 	{
@@ -2058,6 +2446,8 @@ write_comb_string(fz_context *ctx, fz_buffer *buf,
 			case ENC_LATIN2: fz_append_printf(ctx, buf, "/%sCE %g Tf\n", fontname, size); break; /* SumatraPDF: #5404 */
 			case ENC_GREEK: fz_append_printf(ctx, buf, "/%sGRK %g Tf\n", fontname, size); break;
 			case ENC_CYRILLIC: fz_append_printf(ctx, buf, "/%sCYR %g Tf\n", fontname, size); break;
+			case ENC_SYMBOL: fz_append_printf(ctx, buf, "/Symb %g Tf\n", size); break;
+			case ENC_ZAPFDINGBATS: fz_append_printf(ctx, buf, "/ZaDb %g Tf\n", size); break;
 			case ENC_KOREAN: fz_append_printf(ctx, buf, "/Batang %g Tf\n", size); break;
 			case ENC_JAPANESE: fz_append_printf(ctx, buf, "/Mincho %g Tf\n", size); break;
 			case ENC_HANT: fz_append_printf(ctx, buf, "/Ming %g Tf\n", size); break;
@@ -2080,6 +2470,11 @@ write_comb_string(fz_context *ctx, fz_buffer *buf,
 				fz_append_byte(ctx, buf, '\\');
 			fz_append_byte(ctx, buf, state.c);
 			fz_append_byte(ctx, buf, ')');
+		}
+		else if (state.c > 0xFFFF)
+		{
+			int u = state.c - 0x10000;
+			fz_append_printf(ctx, buf, "<%04x%04x>", 0xD800 + (u >> 10), 0xDC00 + (u & 0x3FF));
 		}
 		else
 		{
@@ -2120,11 +2515,11 @@ layout_comb_string(fz_context *ctx, fz_layout_block *out, float x, float y,
 static void
 layout_string(fz_context *ctx, fz_layout_block *out,
 	fz_text_language lang, fz_font *font, float size,
-	float x, float y, const char *a, const char *b)
+	float x, float y, const char *a, const char *b, int han_enc)
 {
 	struct text_walk_state state;
 	fz_add_layout_line(ctx, out, x, y, size, a);
-	init_text_walk(ctx, &state, lang, font, a, b);
+	init_text_walk(ctx, &state, lang, font, a, b, han_enc);
 	while (next_text_walk(ctx, &state))
 	{
 		fz_add_layout_char(ctx, out, x, state.w * size, state.text);
@@ -2140,13 +2535,14 @@ layout_string_with_quadding(fz_context *ctx, fz_layout_block *out,
 	const char *b;
 	float x = 0, w;
 	int add_line_at_end = 0;
+	int han_enc = detect_han_enc(lang, a, NULL);
 
 	if (!*a)
 		add_line_at_end = 1;
 
 	while (*a)
 	{
-		w = break_string(ctx, lang, font, size, a, &b, maxw);
+		w = break_string(ctx, lang, font, size, a, &b, maxw, han_enc);
 		if (b > a)
 		{
 			if (q > 0)
@@ -2158,12 +2554,12 @@ layout_string_with_quadding(fz_context *ctx, fz_layout_block *out,
 			}
 			if (b[-1] == '\n' || b[-1] == '\r')
 			{
-				layout_string(ctx, out, lang, font, size, xorig+x, y, a, b-1);
+				layout_string(ctx, out, lang, font, size, xorig+x, y, a, b-1, han_enc);
 				add_line_at_end = 1;
 			}
 			else
 			{
-				layout_string(ctx, out, lang, font, size, xorig+x, y, a, b);
+				layout_string(ctx, out, lang, font, size, xorig+x, y, a, b, han_enc);
 				add_line_at_end = 0;
 			}
 			if (b[-1] == '\r' && b[0] == '\n')
@@ -2255,7 +2651,7 @@ write_variable_text(fz_context *ctx, pdf_annot *annot, fz_buffer *buf, pdf_obj *
 					tx = (w - tw);
 			}
 			fz_append_printf(ctx, buf, "%g %g Td\n", padding+tx, padding+h-baseline-ty);
-			write_string(ctx, buf, lang, font, fontname, size, text, text + strlen(text));
+			write_string(ctx, buf, lang, font, fontname, size, text, text + strlen(text), 0);
 		}
 		fz_append_string(ctx, buf, "ET\n");
 	}
@@ -2328,7 +2724,7 @@ layout_variable_text(fz_context *ctx, fz_layout_block *out,
 			}
 			x += padding + tx;
 			y += padding + h - baseline - ty;
-			layout_string(ctx, out, lang, font, size, x, y, text, text + strlen(text));
+			layout_string(ctx, out, lang, font, size, x, y, text, text + strlen(text), 0);
 		}
 	}
 	fz_always(ctx)
@@ -2490,6 +2886,10 @@ static int text_needs_rich_layout(fz_context *ctx, const char *s)
 		if (c >= 0x3000 && c <= 0x303f)
 			continue;
 
+		// symbols covered by Base14 Symbol / ZapfDingbats / UniGB-UTF16-H
+		if (unicode_to_symbol(c) >= 0 || unicode_to_zapf_dingbats(c) >= 0 || unicode_in_hans_symbol(c))
+			continue;
+
 		return 1;
 	}
 	return 0;
@@ -2537,8 +2937,26 @@ pdf_write_line_caption(fz_context *ctx, pdf_annot *annot, fz_buffer *buf, fz_rec
 	int lang;
 	int top;
 	float tw;
+#if FZ_ENABLE_HTML_ENGINE
+	int use_rich = 0;
+	char *rc = NULL;
+	fz_buffer *inbuf = NULL;
+	fz_story *story = NULL;
+	fz_device *bdev = NULL;
+	fz_device *dev = NULL;
+	fz_buffer *buf2 = NULL;
+	fz_rect story_bbox = fz_empty_rect;
+#endif
 
 	fz_var(font);
+#if FZ_ENABLE_HTML_ENGINE
+	fz_var(rc);
+	fz_var(inbuf);
+	fz_var(story);
+	fz_var(bdev);
+	fz_var(dev);
+	fz_var(buf2);
+#endif
 
 	fz_try(ctx)
 	{
@@ -2553,14 +2971,34 @@ pdf_write_line_caption(fz_context *ctx, pdf_annot *annot, fz_buffer *buf, fz_rec
 		lang = pdf_annot_language(ctx, annot);
 		co = pdf_dict_get_point(ctx, annot->obj, PDF_NAME(CO));
 
-		font = fz_new_base14_font(ctx, "Helvetica");
-		if (!*res)
-			*res = pdf_new_dict(ctx, annot->page->doc, 1);
-		res_font = pdf_dict_put_dict(ctx, *res, PDF_NAME(Font), 1);
-		add_required_fonts(ctx, annot->page->doc, res_font, lang, font, "Helv", text);
 		size = 12;
+#if FZ_ENABLE_HTML_ENGINE
+		use_rich = text_needs_rich_layout(ctx, text);
+		if (use_rich)
+		{
+			const char *css = "@page{margin:0} body{margin:0;line-height:1.2;white-space:pre;font-family:Helvetica;color:#000000;} p{margin:0}";
+			rc = escape_text(ctx, text);
+			inbuf = fz_new_buffer_from_copied_data(ctx, (const unsigned char *)rc, strlen(rc) + 1);
+			story = fz_new_story(ctx, inbuf, css, size, NULL);
+			fz_place_story(ctx, story, fz_make_rect(0, 0, 100000, size * 4), NULL);
+			bdev = fz_new_bbox_device(ctx, &story_bbox);
+			fz_draw_story(ctx, story, bdev, fz_identity);
+			fz_close_device(ctx, bdev);
+			fz_drop_device(ctx, bdev);
+			bdev = NULL;
+			tw = (!fz_is_empty_rect(story_bbox) && story_bbox.x1 > story_bbox.x0) ? (story_bbox.x1 - story_bbox.x0) : 0;
+		}
+		else
+#endif
+		{
+			font = fz_new_base14_font(ctx, "Helvetica");
+			if (!*res)
+				*res = pdf_new_dict(ctx, annot->page->doc, 1);
+			res_font = pdf_dict_put_dict(ctx, *res, PDF_NAME(Font), 1);
+			add_required_fonts(ctx, annot->page->doc, res_font, lang, font, "Helv", text);
 
-		tw = measure_string(ctx, lang, font, text) * size;
+			tw = measure_string(ctx, lang, font, text) * size;
+		}
 
 		// don't inline if CP says so
 		top = 0;
@@ -2599,10 +3037,29 @@ pdf_write_line_caption(fz_context *ctx, pdf_annot *annot, fz_buffer *buf, fz_rec
 		}
 
 		fz_append_printf(ctx, buf, "q\n%M cm\n", &tm);
-		fz_append_string(ctx, buf, "0 g\n"); // Acrobat always draws captions in black
-		fz_append_printf(ctx, buf, "BT\n");
-		write_string(ctx, buf, lang, font, "Helv", size, text, text + strlen(text));
-		fz_append_printf(ctx, buf, "ET\n");
+#if FZ_ENABLE_HTML_ENGINE
+		if (use_rich)
+		{
+			if (tw > 0)
+			{
+				float y_center = (story_bbox.y0 + story_bbox.y1) * 0.5f;
+				fz_rect border_box = fz_make_rect(story_bbox.x0, 0, story_bbox.x1, y_center + size * 0.3f);
+				fz_reset_story(ctx, story);
+				dev = pdf_page_write(ctx, annot->page->doc, border_box, res, &buf2);
+				fz_place_story(ctx, story, fz_make_rect(0, 0, 100000, size * 4), NULL);
+				fz_draw_story(ctx, story, dev, fz_identity);
+				fz_close_device(ctx, dev);
+				fz_append_buffer(ctx, buf, buf2);
+			}
+		}
+		else
+#endif
+		{
+			fz_append_string(ctx, buf, "0 g\n"); // Acrobat always draws captions in black
+			fz_append_printf(ctx, buf, "BT\n");
+			write_string(ctx, buf, lang, font, "Helv", size, text, text + strlen(text), 0);
+			fz_append_printf(ctx, buf, "ET\n");
+		}
 		fz_append_printf(ctx, buf, "Q\n");
 
 		*rect = fz_include_point_in_rect(*rect, fz_make_point(tm.e - dx * tw/2, tm.f - dy * tw/2));
@@ -2612,6 +3069,14 @@ pdf_write_line_caption(fz_context *ctx, pdf_annot *annot, fz_buffer *buf, fz_rec
 	fz_always(ctx)
 	{
 		fz_drop_font(ctx, font);
+#if FZ_ENABLE_HTML_ENGINE
+		fz_drop_device(ctx, bdev);
+		fz_drop_device(ctx, dev);
+		fz_drop_buffer(ctx, buf2);
+		fz_drop_story(ctx, story);
+		fz_drop_buffer(ctx, inbuf);
+		fz_free(ctx, rc);
+#endif
 	}
 	fz_catch(ctx)
 		fz_rethrow(ctx);

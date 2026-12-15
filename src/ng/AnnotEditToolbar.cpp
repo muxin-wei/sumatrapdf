@@ -41,6 +41,7 @@
 #include "SumatraDialogs.h"
 #include "gui/AppShell.h"
 #include "gui/DocCanvas.h"
+#include "CanvasCommon.h"
 #include "gui/ToolWindowPlat.h"
 #include "gui/WasmBridge.h"
 #include "AnnotFilterToolbar.h"
@@ -130,7 +131,10 @@ struct AnnotEditToolbar : AnnotEditToolbarBase {
 
     // the contents editor: a multi-line text box inside the card
     bool editingContents = false;
+    bool contentsEditWantFocus = false;
     gp::InputState* contentsEdit = nullptr;
+    gp::SliderState contentsOpacitySlider{};
+    bool contentsOpacitySliderLive = false;
 
     ~AnnotEditToolbar();
 };
@@ -249,10 +253,26 @@ void HideAnnotEditToolbar(MainWindow* win) {
     ClosePopup(tb);
     tb->tab = nullptr;
     tb->annot = nullptr;
+    tb->selectedCount = 0;
     VecReset(tb->items);
     tb->nChips = 0;
     gClickAnchorAnnot = nullptr;
     AppShellInvalidate(win);
+}
+
+static bool GetSelectionScreenBounds(MainWindow* win, WindowTab* tab, Rect& out) {
+    if (!tab) {
+        return false;
+    }
+    if (GetAnnotScreenBounds(win, tab->selectedAnnotation, out)) {
+        return true;
+    }
+    for (Annotation* a : tab->selectedAnnotations) {
+        if (GetAnnotScreenBounds(win, a, out)) {
+            return true;
+        }
+    }
+    return false;
 }
 
 void UpdateAnnotEditToolbar(MainWindow* win) {
@@ -261,9 +281,10 @@ void UpdateAnnotEditToolbar(MainWindow* win) {
     }
     WindowTab* tab = win->CurrentTab();
     Annotation* annot = tab ? tab->selectedAnnotation : nullptr;
+    bool isMulti = tab && len(tab->selectedAnnotations) > 1;
     AnnotEditToolbar* tb = win->annotEditToolbar;
     if (tb && tb->editingContents &&
-        (!win->pdfAnnotationsToolbarEnabled || !AnnotationIsLive(annot) || annot != tb->annot)) {
+        (!win->pdfAnnotationsToolbarEnabled || isMulti || !AnnotationIsLive(annot) || annot != tb->annot)) {
         EndAnnotContentsEdit(true);
     }
     if (!win->pdfAnnotationsToolbarEnabled || !AnnotationIsLive(annot)) {
@@ -271,22 +292,23 @@ void UpdateAnnotEditToolbar(MainWindow* win) {
         return;
     }
     Rect bounds;
-    if (!GetAnnotScreenBounds(win, annot, bounds)) {
+    if (!GetSelectionScreenBounds(win, tab, bounds)) {
         HideAnnotEditToolbar(win);
         return;
     }
     tb = GetOrCreateToolbar(win);
     Vec<AnnotEditItem> items;
-    CollectItems(annot, items);
+    CollectMultiEditItems(tab, items);
     if (len(items) == 0) {
         HideAnnotEditToolbar(win);
         return;
     }
-    if (tb->annot != annot) {
+    if (tb->annot != annot || tb->selectedCount != len(tab->selectedAnnotations)) {
         ClosePopup(tb);
     }
     tb->tab = tab;
     tb->annot = annot;
+    tb->selectedCount = len(tab->selectedAnnotations);
     tb->items = items;
     AppShellInvalidate(win);
 }
@@ -351,6 +373,8 @@ void EndAnnotContentsEdit(bool accept) {
         return;
     }
     tb->editingContents = false;
+    tb->contentsEditWantFocus = false;
+    tb->contentsOpacitySliderLive = false;
     gEditingTb = nullptr;
     gContentsEditJustEnded = true;
     Annotation* annot = LiveToolbarAnnot(tb);
@@ -409,6 +433,8 @@ void StartSelectedAnnotContentsEdit(MainWindow* win) {
     // caret at the end, nothing selected: this is editing what is there
     gp::InputMoveTo(tb->contentsEdit, win->gpuiWin->app, win->gpuiWin, len(contents));
     tb->editingContents = true;
+    tb->contentsEditWantFocus = true;
+    tb->contentsOpacitySliderLive = false;
     gEditingTb = tb;
     ClosePopup(tb);
     AppShellInvalidate(win);
@@ -875,15 +901,26 @@ static void OnChipClick(AnnotEditToolbar* tb, int chipIdx) {
         case AnnotEditKind::TextColor: {
             PdfColor col = item.color;
             tb->popupColorNow = (col == 0) ? kColorUnset : PdfToWinColorWithAlpha(col);
+            bool isMulti = len(tab->selectedAnnotations) > 1;
+            bool hasTextMarkup = AnnotationIsTextMarkup(Type(annot));
+            if (isMulti) {
+                hasTextMarkup = false;
+                for (Annotation* a : tab->selectedAnnotations) {
+                    if (AnnotationIsLive(a) && AnnotationSupportsColor(Type(a)) && AnnotationIsTextMarkup(Type(a))) {
+                        hasTextMarkup = true;
+                        break;
+                    }
+                }
+            }
             // a text markup annotation without a color isn't invisible, mupdf
             // draws it in a default one, so offering "none" there is a trap
-            tb->popupWithNone = !AnnotationIsTextMarkup(Type(annot));
+            tb->popupWithNone = !hasTextMarkup;
             bool isColor = kind == AnnotEditKind::Color;
-            bool isInk = (Type(annot) == AnnotationType::Ink) && isColor;
-            bool isBorder = AnnotationBorderInColorChip(Type(annot)) && isColor;
+            bool isInk = !isMulti && (Type(annot) == AnnotationType::Ink) && isColor;
+            bool isBorder = !isMulti && AnnotationBorderInColorChip(Type(annot)) && isColor;
             tb->popupThickness = (isInk || isBorder) ? std::max(BorderWidth(annot), 0) : -1;
             tb->popupThicknessMin = 1;
-            bool isNoteColor = (Type(annot) == AnnotationType::Text) && isColor;
+            bool isNoteColor = !isMulti && (Type(annot) == AnnotationType::Text) && isColor;
             Str label = isNoteColor ? Tr("Background Color") : Tr("Color");
             Str thicknessLabel = Tr("Thickness");
             if (isBorder) {
@@ -907,7 +944,7 @@ static void OnChipClick(AnnotEditToolbar* tb, int chipIdx) {
             break;
         }
         case AnnotEditKind::Border:
-            OpenSliderPopup(tb, chipIdx, Tr("Border Width"), std::max(BorderWidth(annot), 0), 0, kBorderWidthMax);
+            OpenSliderPopup(tb, chipIdx, Tr("Border Width"), std::max(item.number, 0), 0, kBorderWidthMax);
             break;
         case AnnotEditKind::TextSize:
             OpenSliderPopup(tb, chipIdx, Tr("Text Size"), item.number, kFreeTextSizeMin, kFreeTextSizeMax);
@@ -1339,6 +1376,7 @@ struct AnnotEditView {
     static void OnInPlaceDownOut(AnnotEditView* self, gp::Ctx* cx, const gp::MouseDownEvent* ev);
     static void OnContentsOk(AnnotEditView* self, gp::Ctx* cx, const gp::ClickEvent*);
     static void OnContentsCancel(AnnotEditView* self, gp::Ctx* cx, const gp::ClickEvent*);
+    static void OnContentsOpacity(AnnotEditView* self, gp::Ctx* cx, const gp::SliderEvent* ev);
 };
 
 static gp::Entity<AnnotEditView> gAnnotEditView;
@@ -1520,6 +1558,17 @@ void AnnotEditView::OnContentsCancel(AnnotEditView*, gp::Ctx* cx, const gp::Clic
     gp::Notify(cx);
 }
 
+void AnnotEditView::OnContentsOpacity(AnnotEditView* self, gp::Ctx* cx, const gp::SliderEvent* ev) {
+    AnnotEditToolbar* tb = self->win ? self->win->annotEditToolbar : nullptr;
+    if (!tb || !ev) {
+        return;
+    }
+    int v = limitValue((int)(ev->value.End() + 0.5f), kAnnotPopupOpacityMin, 100);
+    SetAnnotPopupOpacity(v);
+    AppShellInvalidate(self->win);
+    gp::Notify(cx);
+}
+
 static TempStr ChipLabelTemp(const AnnotEditItem& item) {
     switch (item.kind) {
         case AnnotEditKind::Opacity:
@@ -1666,8 +1715,17 @@ static gp::El* ContentsButton(gp::Ctx* cx, Str id, Str label, Str shortcut, bool
 static gp::El* BuildContentsEditor(AnnotEditToolbar* tb, gp::Ctx* cx, int annotDx) {
     constexpr int kContentsLines = 5;
     int canvasDx = (int)((float)tb->win->canvasRc.dx * CanvasScale(tb->win));
-    int wantDx = std::max(annotDx, DpiScale(320));
+    int wantDx = std::max(annotDx, DpiScale(380));
     wantDx = std::min(wantDx, std::max(canvasDx - DpiScale(24), DpiScale(200)));
+
+    int opacity = GetAnnotPopupOpacity();
+    if (!tb->contentsOpacitySliderLive) {
+        tb->contentsOpacitySlider =
+            gp::SliderStateNew((float)kAnnotPopupOpacityMin, 100.f, gp::SliderSingle((float)opacity));
+        tb->contentsOpacitySliderLive = true;
+    } else if (!tb->contentsOpacitySlider.dragging) {
+        gp::SliderSetValue(&tb->contentsOpacitySlider, gp::SliderSingle((float)opacity));
+    }
 
     gp::El* col = gp::Div(cx->a)
                       ->FlexCol()
@@ -1675,11 +1733,21 @@ static gp::El* BuildContentsEditor(AnnotEditToolbar* tb, gp::Ctx* cx, int annotD
                       ->W((float)wantDx)
                       ->CaptureKeyDown(gp::ListenTo(gAnnotEditView, &AnnotEditView::OnContentsKey));
     col->Child(gpc::Textarea::New(cx, GStrL("annot-contents"), tb->contentsEdit)->Rows(kContentsLines)->IntoEl());
-    gp::El* row = gp::Div(cx->a)->FlexRow()->Gap((float)DpiScale(kBtnGap))->JustifyStart()->W(gp::kFill);
+    gp::El* row = gp::Div(cx->a)->FlexRow()->ItemsCenter()->Gap((float)DpiScale(kBtnGap))->JustifyStart()->W(gp::kFill);
     row->Child(ContentsButton(cx, StrL("annot-contents-ok"), Tr("Accept"), StrL("Ctrl + Enter"), true,
                               gp::ListenTo(gAnnotEditView, &AnnotEditView::OnContentsOk)));
     row->Child(ContentsButton(cx, StrL("annot-contents-cancel"), Tr("Cancel"), StrL("Esc"), false,
                               gp::ListenTo(gAnnotEditView, &AnnotEditView::OnContentsCancel)));
+    row->Child(gp::Div(cx->a)->Flex1());
+    row->Child(gpc::Slider::New(cx, GStrL("annot-contents-opacity"), &tb->contentsOpacitySlider)
+                   ->AccessibilityLabel(ToGpui(Tr("Opacity")))
+                   ->OnChange(gp::ListenTo(gAnnotEditView, &AnnotEditView::OnContentsOpacity))
+                   ->W((float)DpiScale(60))
+                   ->IntoEl());
+    row->Child(gp::TextEl(cx->a, GpuiDup(cx->a, fmt("%d%%", opacity)))
+                   ->Font(12)
+                   ->Fg(ToGpui(BarMutedTextColor()))
+                   ->MinW((float)DpiScale(32)));
     col->Child(row);
     return col;
 }
@@ -1952,7 +2020,7 @@ gp::El* AnnotEditToolbarBuild(MainWindow* win, gp::Ctx* cx) {
     }
     Annotation* annot = LiveToolbarAnnot(tb);
     Rect bounds;
-    if (!annot || len(tb->items) == 0 || !GetAnnotScreenBounds(win, annot, bounds)) {
+    if (!annot || len(tb->items) == 0 || !GetSelectionScreenBounds(win, tb->tab, bounds)) {
         return nullptr;
     }
     if (!gAnnotEditView.IsValid()) {
@@ -1970,6 +2038,9 @@ gp::El* AnnotEditToolbarBuild(MainWindow* win, gp::Ctx* cx) {
                        ->Radius((float)DpiScale(kCornerRadius))
                        ->Bg(ToGpui(BarBg()))
                        ->Border(1, ToGpui(BarBorderColor()));
+    if (tb->editingContents) {
+        card->Opacity((float)GetAnnotPopupOpacity() / 100.f);
+    }
     gp::El* row = gp::Div(cx->a)->FlexRow()->ItemsCenter()->Gap((float)DpiScale(kBtnGap));
     int n = std::min(len(tb->items), kMaxChips);
     tb->nChips = n;
@@ -2007,7 +2078,8 @@ gp::El* AnnotEditToolbarBuild(MainWindow* win, gp::Ctx* cx) {
     y = std::max(std::min(y, canvasH - h), 0.f);
     card->Absolute()->Left(x)->Top(y);
 
-    if (tb->editingContents && tb->contentsEdit) {
+    if (tb->editingContents && tb->contentsEdit && tb->contentsEditWantFocus && !tb->contentsOpacitySlider.dragging) {
+        tb->contentsEditWantFocus = false;
         gp::InputFocus(tb->contentsEdit, cx->app, cx->win);
     }
     return card;
@@ -2017,7 +2089,7 @@ TempStr AnnotEditToolbarStateTemp(MainWindow* win) {
     AnnotEditToolbar* tb = win ? win->annotEditToolbar : nullptr;
     bool visible = tb && tb->annot && win->pdfAnnotationsToolbarEnabled && len(tb->items) > 0;
     if (!visible) {
-        return fmt("annotEditToolbar visible=0 n=0 items= editing=0\n");
+        return fmt("annotEditToolbar visible=0 n=0 items= editing=0\npopupOpacity=%d\n", GetAnnotPopupOpacity());
     }
     str::Builder items;
     for (int i = 0; i < len(tb->items); i++) {
@@ -2053,9 +2125,10 @@ TempStr AnnotEditToolbarStateTemp(MainWindow* win) {
     }
     return fmt(
         "annotEditToolbar visible=1 n=%d items=%s placed=%d,%d,%d,%d editing=%d popup=%d iconName=%s "
-        "fontStyle=%d font=%s chips=%s\n",
+        "fontStyle=%d font=%s chips=%s\npopupOpacity=%d\n",
         len(tb->items), ToStrTemp(items), (int)b.x, (int)b.y, (int)b.w, (int)b.h, tb->editingContents ? 1 : 0,
-        (int)tb->popupKind, iconName, FreeTextFontStyle(annot), FreeTextFontFamily(annot), ToStrTemp(chips));
+        (int)tb->popupKind, iconName, FreeTextFontStyle(annot), FreeTextFontFamily(annot), ToStrTemp(chips),
+        GetAnnotPopupOpacity());
 }
 
 TempStr AnnotColorPopupStateTemp(MainWindow* win) {
@@ -2107,6 +2180,7 @@ void CloseAnnotationUiForTab(WindowTab* tab) {
         return;
     }
     tab->selectedAnnotation = nullptr;
+    VecReset(tab->selectedAnnotations);
     MainWindow* win = tab->win;
     if (win) {
         if (win->annotationBeingDragged) {
@@ -2115,6 +2189,7 @@ void CloseAnnotationUiForTab(WindowTab* tab) {
         win->annotationBeingDragged = nullptr;
         win->annotationBeingResized = false;
         win->annotationUnderCursor = nullptr;
+        ClearAnnotMultiDrag(win);
         VecReset(win->annotationVertexPreview);
         HideAnnotationHoverOverlay(win);
         HideAnnotationTextPopup(win);
@@ -2132,7 +2207,12 @@ void SetSelectedAnnotation(WindowTab* tab, Annotation* annot) {
         return;
     }
     MainWindow* win = tab->win;
-    if (annot == tab->selectedAnnotation) {
+    bool same = annot ? (annot == tab->selectedAnnotation && len(tab->selectedAnnotations) <= 1)
+                      : (tab->selectedAnnotation == nullptr && len(tab->selectedAnnotations) == 0);
+    if (same) {
+        if (annot && len(tab->selectedAnnotations) == 0) {
+            AnnotationSelectionSet(tab->selectedAnnotations, tab->selectedAnnotation, annot);
+        }
         if (IsMainWindowValidAndNotClosing(win)) {
             MainWindowRerender(win);
             ToolbarUpdateStateForWindow(win, false);
@@ -2141,7 +2221,7 @@ void SetSelectedAnnotation(WindowTab* tab, Annotation* annot) {
         }
         return;
     }
-    tab->selectedAnnotation = annot;
+    AnnotationSelectionSet(tab->selectedAnnotations, tab->selectedAnnotation, annot);
     tab->didScrollToSelectedAnnotation = false;
     ScheduleShowSelectedAnnotationView(tab);
     if (IsMainWindowValidAndNotClosing(win)) {
@@ -2253,7 +2333,7 @@ void UpdateAnnotationHoverOverlay(MainWindow* win, Point mousePos) {
     Annotation* annot = win ? win->annotationUnderCursor : nullptr;
     WindowTab* tab = win ? win->CurrentTab() : nullptr;
     if (!win || !win->pdfAnnotationsToolbarEnabled || win->mouseAction != MouseAction::None ||
-        !AnnotationIsLive(annot) || (tab && annot == tab->selectedAnnotation)) {
+        !AnnotationIsLive(annot) || IsAnnotationSelected(tab, annot)) {
         HideAnnotationHoverOverlay(win);
         return;
     }
@@ -2365,7 +2445,7 @@ gp::El* AnnotationHoverOverlayBuild(MainWindow* win, gp::Ctx* cx) {
     // annotation the engine has already freed.
     bool keep = dm && tab == overlay->tab && win->pdfAnnotationsToolbarEnabled &&
                 win->mouseAction == MouseAction::None && annot == win->annotationUnderCursor &&
-                annot != tab->selectedAnnotation && !IsPlacingAnnotation(win) && AnnotationIsLive(annot) &&
+                !IsAnnotationSelected(tab, annot) && !IsPlacingAnnotation(win) && AnnotationIsLive(annot) &&
                 dm->PageVisible(PageNo(annot));
     if (!keep) {
         HideAnnotationHoverOverlay(win);

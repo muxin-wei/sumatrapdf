@@ -21,6 +21,9 @@
 #include "DisplayModel.h"
 #include "SumatraPDF.h"
 #include "MainWindow.h"
+#include "AIChatCommon.h"
+#include "AIChatModelLogic.h"
+#include "AnnotEditToolbar.h"
 #if !defined(SUMATRA_NG)
 #include "Selection.h"
 #endif
@@ -29,7 +32,6 @@
 #if !defined(SUMATRA_NG)
 #include "ReadingAutoScroll.h"
 #include "ReadingBar.h"
-#include "AnnotEditToolbar.h"
 #endif
 #include "WindowTab.h"
 
@@ -91,6 +93,7 @@ WindowTab::~WindowTab() {
     logf("~WindowTab: 0x%p, dm: 0x%p\n", this, AsFixed());
     // Nothing may point at a tab that is going away.
     ReadAloudForgetTab(this);
+    AIChatClearTabTracking(this);
 #if !defined(SUMATRA_NG)
     ReadingAutoScrollForgetTab(this);
     ReadingBarForgetTab(this);
@@ -121,8 +124,10 @@ WindowTab::~WindowTab() {
         DestroyWindow(hwndPDFOutline);
         hwndPDFOutline = nullptr;
     }
-    CloseAnnotationUiForTab(this);
 #endif
+    CloseAnnotationUiForTab(this);
+    selectedAnnotation = nullptr;
+    VecReset(selectedAnnotations);
     FileWatcherUnsubscribe(watcher);
     watcher = nullptr;
     delete selectionOnPage;
@@ -165,16 +170,11 @@ WindowTab::~WindowTab() {
         delete readAloudHighlight;
         readAloudHighlight = nullptr;
     }
-#if !defined(SUMATRA_NG)
     for (AIChatTabState& st : aiChat) {
         str::Free(st.sessionId);
         st.sessionId = {};
-        if (st.process) {
-            TerminateProcess(st.process, 0);
-            CloseHandle(st.process);
-        }
+        AIChatCloseProcess(&st.process, true);
     }
-#endif
 }
 
 bool WindowTab::IsDocLoaded() const {

@@ -44,6 +44,7 @@
 #include "base/GuessFileType.h"
 
 #include "EngineAll.h"
+#include "AIChatModelLogic.h"
 #include "AIChatCommon.h"
 #include "AIChatPanelCommon.h"
 
@@ -87,37 +88,6 @@ bool IsAIChatSupportedForTab(WindowTab* tab) {
     return IsAIChatSupportedForFile(tab->filePath, tab->GetEngineType());
 }
 
-TempStr AIChatJsEscapeTemp(Str s) {
-    if (len(s) == 0) {
-        return str::DupTemp(StrL(""));
-    }
-    str::Builder buf;
-    for (int i = 0; i < s.len; i++) {
-        char c = s.s[i];
-        switch (c) {
-            case '\\':
-                buf.Append(StrL("\\\\"));
-                break;
-            case '\'':
-                buf.Append(StrL("\\'"));
-                break;
-            case '\n':
-                buf.Append(StrL("\\n"));
-                break;
-            case '\r':
-                buf.Append(StrL("\\r"));
-                break;
-            case '\t':
-                buf.Append(StrL("\\t"));
-                break;
-            default:
-                buf.AppendChar(c);
-                break;
-        }
-    }
-    return ToStrTemp(buf);
-}
-
 TempStr AIChatJsonEscapeTemp(Str s) {
     if (len(s) == 0) {
         return str::DupTemp(StrL(""));
@@ -158,58 +128,6 @@ TempStr AIChatJsonEscapeTemp(Str s) {
         }
     }
     return ToStrTemp(buf);
-}
-
-TempStr AIChatJsonStrTemp(Str json, Str key) {
-    TempStr pattern = fmt("\"%s\"", key);
-    Str rest = json;
-    while (true) {
-        int idx = str::IndexOf(rest, pattern);
-        if (idx < 0) {
-            return {};
-        }
-        const char* p = rest.s + idx + pattern.len;
-        const char* end = json.s + json.len;
-        while (p < end && (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n')) {
-            p++;
-        }
-        if (p < end && *p == ':') {
-            p++;
-            while (p < end && (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n')) {
-                p++;
-            }
-            if (p < end && *p == '"') {
-                p++;
-                str::Builder buf;
-                while (p < end) {
-                    char c = *p++;
-                    if (c == '"') {
-                        return ToStrTemp(buf);
-                    }
-                    if (c == '\\' && p < end) {
-                        c = *p++;
-                        if (c == 'n') {
-                            buf.AppendChar('\n');
-                        } else if (c == 't') {
-                            buf.AppendChar('\t');
-                        } else if (c == 'r') {
-                            buf.AppendChar('\r');
-                        } else if (c == '\\') {
-                            buf.AppendChar('\\');
-                        } else if (c == '"') {
-                            buf.AppendChar('"');
-                        } else {
-                            buf.AppendChar(c);
-                        }
-                    } else {
-                        buf.AppendChar(c);
-                    }
-                }
-                return ToStrTemp(buf);
-            }
-        }
-        rest = Str(p, (int)(end - p));
-    }
 }
 
 #if !defined(SUMATRA_NG)
@@ -617,7 +535,7 @@ void AIChatAppendModelUnique(StrVec& models, Str model) {
     models.Append(norm);
 }
 
-// the saved model if it's in the list, else defaultModel
+// the saved model if it's in the list, else defaultModel, else first model
 Str AIChatResolveModel(const StrVec& models, Str model, Str defaultModel) {
     int idx = AIChatFindModelInList(models, model);
     if (idx >= 0) {
@@ -627,7 +545,35 @@ Str AIChatResolveModel(const StrVec& models, Str model, Str defaultModel) {
     if (idx >= 0) {
         return models[idx];
     }
+    if (len(models) > 0) {
+        return models[0];
+    }
     return defaultModel;
+}
+
+SeqStrings AIChatProvider::OptionItemsForModel(Str, int* countOut, int* defaultOut) {
+    if (countOut) {
+        *countOut = optionCount;
+    }
+    if (defaultOut) {
+        *defaultOut = optionDefault;
+    }
+    return optionItems;
+}
+
+int AIChatProvider::NormalizeOptionForModel(Str, int option) {
+    if (option < 0 || option >= optionCount) {
+        return optionDefault;
+    }
+    return option;
+}
+
+int AIChatProvider::CanonicalToOptionIndex(Str model, int canonicalOption) {
+    return NormalizeOptionForModel(model, canonicalOption);
+}
+
+int AIChatProvider::OptionIndexToCanonical(Str model, int optionIdx) {
+    return NormalizeOptionForModel(model, optionIdx);
 }
 
 TempStr AIChatModelDisplayNameTemp(Str model, Str defaultDisplay) {
@@ -706,12 +652,50 @@ pre code { background: none; padding: 0; font-size: 1em; }
 table { border-collapse: collapse; margin: 0 0 0.6em 0; }
 th, td { border: 1px solid var(--border); padding: 3px 6px; text-align: left; vertical-align: top; }
 th { background: var(--code-bg); }
-</style></head><body class='%s'><div id='chat'></div>
+.welcome-card { display: flex; flex-direction: column; gap: 8px; padding: 14px 12px;
+  background: var(--assistant-bg); border: 1px solid var(--border); border-radius: 8px; margin: 4px 0 8px 0; }
+.welcome-title { font-weight: 600; font-size: 1.05em; color: var(--fg); display: flex; align-items: center; gap: 6px; }
+.welcome-desc { font-size: 0.9em; color: var(--muted); line-height: 1.4; }
+.suggestions { display: flex; flex-direction: column; gap: 6px; margin-top: 4px; }
+.chip { display: block; text-align: left; padding: 7px 10px; font-family: inherit; font-size: 0.88em;
+  color: var(--fg); background: var(--code-bg); border: 1px solid var(--border); border-radius: 6px;
+  cursor: pointer; transition: background 0.15s ease, border-color 0.15s ease; width: 100%%; }
+.chip:hover { background: var(--user-bg); color: #ffffff; border-color: var(--user); }
+.chip:active { transform: scale(0.99); }
+</style></head><body class='%s'><div id='chat'><div id='welcome' class='welcome-card'><div class='welcome-title'>AI Assistant</div><div class='welcome-desc'>Ask questions or choose a quick prompt to analyze this document:</div><div class='suggestions'><button type='button' class='chip' data-prompt='总结全文 (Summarize)' onclick='onChipClick(this)'>📄 总结全文 (Summarize)</button><button type='button' class='chip' data-prompt='解释核心概念 (Explain Concepts)' onclick='onChipClick(this)'>💡 解释核心概念 (Explain Concepts)</button><button type='button' class='chip' data-prompt='推导数学公式 (Derive Formulas)' onclick='onChipClick(this)'>📐 推导数学公式 (Derive Formulas)</button></div></div></div>
 <script>
 var chatDiv = document.getElementById('chat');
 var plain = document.body.classList.contains('plain');
 var currentBlock = null;
 var currentRaw = '';
+function onChipClick(el) {
+  var p = el.getAttribute('data-prompt');
+  if (p && window.__sumatra__ && window.__sumatra__.notify) {
+    window.__sumatra__.notify('sendPrompt', p);
+  }
+}
+function hideWelcome() {
+  var w = document.getElementById('welcome');
+  if (w) { w.style.display = 'none'; }
+}
+function restoreWelcome() {
+  var w = document.getElementById('welcome');
+  if (w) {
+    w.style.display = 'flex';
+    return;
+  }
+  var div = document.createElement('div');
+  div.id = 'welcome';
+  div.className = 'welcome-card';
+  div.innerHTML = "<div class='welcome-title'>AI Assistant</div>" +
+    "<div class='welcome-desc'>Ask questions or choose a quick prompt to analyze this document:</div>" +
+    "<div class='suggestions'>" +
+    "<button type='button' class='chip' data-prompt='总结全文 (Summarize)' onclick='onChipClick(this)'>📄 总结全文 (Summarize)</button>" +
+    "<button type='button' class='chip' data-prompt='解释核心概念 (Explain Concepts)' onclick='onChipClick(this)'>💡 解释核心概念 (Explain Concepts)</button>" +
+    "<button type='button' class='chip' data-prompt='推导数学公式 (Derive Formulas)' onclick='onChipClick(this)'>📐 推导数学公式 (Derive Formulas)</button>" +
+    "</div>";
+  chatDiv.appendChild(div);
+}
 function renderMath(el) {
   if (typeof renderMathInElement !== 'undefined') {
     try {
@@ -728,6 +712,7 @@ function renderMath(el) {
   }
 }
 function addUser(text, imgData) {
+  hideWelcome();
   flushBlock();
   var d = document.createElement('div');
   d.className = 'user';
@@ -748,6 +733,7 @@ function addUser(text, imgData) {
   scrollToBottom();
 }
 function addTool(text) {
+  hideWelcome();
   flushBlock();
   var d = document.createElement('div');
   d.className = 'tool';
@@ -756,6 +742,7 @@ function addTool(text) {
   scrollToBottom();
 }
 function addError(text) {
+  hideWelcome();
   flushBlock();
   var d = document.createElement('div');
   d.className = 'error';
@@ -792,6 +779,7 @@ function sanitizedMarkdown(markdown) {
   return t.content;
 }
 function appendText(text) {
+  hideWelcome();
   if (!currentBlock) {
     currentBlock = document.createElement('div');
     currentBlock.className = 'assistant';
@@ -813,6 +801,7 @@ function flushBlock() {
 function clearChat() {
   chatDiv.innerHTML = '';
   flushBlock();
+  restoreWelcome();
 }
 function scrollToBottom() {
   window.scrollTo(0, document.body.scrollHeight);
@@ -1064,7 +1053,8 @@ bool AIChatLaunchProcessWithStdoutPipe(Str cmdLine, Str cwd, AIChatProcessLaunch
     }
     SetHandleInformation(hReadPipe, HANDLE_FLAG_INHERIT, 0);
 
-    HANDLE hNullInput = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, OPEN_EXISTING, 0, nullptr);
+    HANDLE hNullInput =
+        CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, OPEN_EXISTING, 0, nullptr);
 
     STARTUPINFOW si = {};
     si.cb = sizeof(si);
@@ -1276,6 +1266,26 @@ void AIChatWaitForTabProcessesToFinish(MainWindow* win, bool (*tabHasRunningProc
     uitask::DrainQueue();
 }
 
+static TempStr AIChatFallbackLogPathTemp(Str base, int providerId, bool createDir) {
+#if OS_WIN
+    TempStr localApp = GetSpecialFolderTemp(CSIDL_LOCAL_APPDATA);
+    if (len(localApp) == 0) {
+        return {};
+    }
+    TempStr chatsDir = path::JoinTemp(localApp, StrL("SumatraPDF\\chats"));
+#else
+    TempStr dataDir = GetSumatraDataDirTemp();
+    if (len(dataDir) == 0) {
+        return {};
+    }
+    TempStr chatsDir = path::JoinTemp(dataDir, StrL("chats"));
+#endif
+    if (createDir) {
+        dir::CreateAll(chatsDir);
+    }
+    return path::JoinTemp(chatsDir, fmt("%s.chat.%d.log", base, providerId));
+}
+
 void AIChatSaveTabChatLog(WindowTab* tab, int providerId) {
     AIChatTabState* st = GetTabState(tab, providerId);
     if (!tab || len(tab->filePath) == 0 || !st || len(st->chatLog) == 0) {
@@ -1283,18 +1293,14 @@ void AIChatSaveTabChatLog(WindowTab* tab, int providerId) {
     }
     TempStr dir = path::GetDirTemp(tab->filePath);
     TempStr base = path::GetBaseNameTemp(tab->filePath);
-    TempStr sidecar = path::JoinTemp(dir, fmt("%s.chat.log", base));
+    TempStr sidecar = path::JoinTemp(dir, fmt("%s.chat.%d.log", base, providerId));
     if (file::WriteFile(sidecar, ToStr(st->chatLog))) {
         return;
     }
-    TempStr localApp = GetSpecialFolderTemp(CSIDL_LOCAL_APPDATA);
-    if (len(localApp) == 0) {
-        return;
+    TempStr fallback = AIChatFallbackLogPathTemp(base, providerId, true);
+    if (len(fallback) > 0) {
+        file::WriteFile(fallback, ToStr(st->chatLog));
     }
-    TempStr chatsDir = path::JoinTemp(localApp, StrL("SumatraPDF\\chats"));
-    dir::CreateAll(chatsDir);
-    TempStr fallback = path::JoinTemp(chatsDir, fmt("%s.chat.log", base));
-    file::WriteFile(fallback, ToStr(st->chatLog));
 }
 
 void AIChatLoadTabChatLog(WindowTab* tab, int providerId) {
@@ -1304,7 +1310,7 @@ void AIChatLoadTabChatLog(WindowTab* tab, int providerId) {
     }
     TempStr dir = path::GetDirTemp(tab->filePath);
     TempStr base = path::GetBaseNameTemp(tab->filePath);
-    TempStr sidecar = path::JoinTemp(dir, fmt("%s.chat.log", base));
+    TempStr sidecar = path::JoinTemp(dir, fmt("%s.chat.%d.log", base, providerId));
     if (file::Exists(sidecar)) {
         Str data = file::ReadFile(sidecar);
         if (len(data) > 0) {
@@ -1313,16 +1319,28 @@ void AIChatLoadTabChatLog(WindowTab* tab, int providerId) {
         str::Free(data);
         return;
     }
-    TempStr localApp = GetSpecialFolderTemp(CSIDL_LOCAL_APPDATA);
-    if (len(localApp) == 0) {
-        return;
-    }
-    TempStr fallback = path::JoinTemp(localApp, fmt("SumatraPDF\\chats\\%s.chat.log", base));
-    if (file::Exists(fallback)) {
+    TempStr fallback = AIChatFallbackLogPathTemp(base, providerId, false);
+    if (len(fallback) > 0 && file::Exists(fallback)) {
         Str data = file::ReadFile(fallback);
         if (len(data) > 0) {
             st->chatLog.Append(data);
         }
         str::Free(data);
+    }
+}
+
+void AIChatClearTabChatLog(WindowTab* tab, int providerId) {
+    if (!tab || len(tab->filePath) == 0) {
+        return;
+    }
+    TempStr dir = path::GetDirTemp(tab->filePath);
+    TempStr base = path::GetBaseNameTemp(tab->filePath);
+    TempStr sidecar = path::JoinTemp(dir, fmt("%s.chat.%d.log", base, providerId));
+    if (file::Exists(sidecar)) {
+        file::Delete(sidecar);
+    }
+    TempStr fallback = AIChatFallbackLogPathTemp(base, providerId, false);
+    if (len(fallback) > 0 && file::Exists(fallback)) {
+        file::Delete(fallback);
     }
 }

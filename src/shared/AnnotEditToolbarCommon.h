@@ -8,6 +8,7 @@ struct AnnotEditToolbarBase {
     MainWindow* win = nullptr;
     WindowTab* tab = nullptr;
     Annotation* annot = nullptr;
+    int selectedCount = 0;
 };
 
 enum class AnnotEditKind {
@@ -85,6 +86,7 @@ Color PdfToWinColorWithAlpha(PdfColor c);
 PdfColor WinToPdfColor(Color c);
 PdfColor OpaquePdfColor(PdfColor c);
 void CollectItems(Annotation* annot, Vec<AnnotEditItem>& out);
+void CollectMultiEditItems(WindowTab* tab, Vec<AnnotEditItem>& out);
 void ScheduleShowSelectedAnnotationView(WindowTab* tab);
 void CollectPriorityAnnotPages(WindowTab* tab, Annotation* extra, Vec<int>& pages);
 

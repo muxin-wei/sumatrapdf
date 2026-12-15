@@ -15,6 +15,7 @@
 
 #include "WebView2EnvironmentOptions.h"
 #include "gui/win/WebView.h"
+#include "SumatraConfig.h"
 
 static Kind kindWebView = "webView";
 
@@ -767,7 +768,7 @@ static TempWStr MimeHeaderFromContentType(Str contentType) {
         contentType = StrL("text/html");
     }
     TempWStr contentTypeW = ToWStrTemp(contentType);
-    return str::JoinTemp(WStrL(L"Content-Type: "), contentTypeW);
+    return str::JoinTemp(WStrL(L"Content-Type: "), contentTypeW, WStrL(L"\r\n"));
 }
 
 static TempWStr UriPathFromPrefix(WStr uri, WStr prefix, bool keepQueryAndFragment) {
@@ -1265,8 +1266,8 @@ void WebviewWnd::OnControllerReady(ICoreWebView2Controller* controller) {
     ICoreWebView2Settings* settings = nullptr;
     HRESULT hr = webview->get_Settings(&settings);
     if (hr == S_OK && settings) {
-        settings->put_AreDefaultContextMenusEnabled(FALSE);
-        settings->put_AreDevToolsEnabled(FALSE);
+        settings->put_AreDefaultContextMenusEnabled(gIsDebugBuild ? TRUE : FALSE);
+        settings->put_AreDevToolsEnabled(gIsDebugBuild ? TRUE : FALSE);
         settings->put_AreDefaultScriptDialogsEnabled(FALSE);
         settings->put_IsStatusBarEnabled(FALSE);
         settings->put_IsZoomControlEnabled(FALSE);

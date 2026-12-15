@@ -155,7 +155,8 @@ gp::El* AnnotTextPopupBuild(MainWindow* win, gp::Ctx* cx) {
                        ->MaxH(maxH)
                        ->Radius((float)DpiScale(kCornerRadius))
                        ->Bg(ToGpui(bg))
-                       ->Border(1, ToGpui(ThemeEdgeColor()));
+                       ->Border(1, ToGpui(ThemeEdgeColor()))
+                       ->Opacity((float)GetAnnotPopupOpacity() / 100.f);
     // author on the left, date on the right, with a rule underneath
     gp::El* header = gp::Div(cx->a)->FlexRow()->ItemsCenter()->Gap(12)->W(gp::kFill);
     Str author = p->author;

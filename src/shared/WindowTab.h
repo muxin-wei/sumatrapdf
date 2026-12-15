@@ -90,6 +90,7 @@ struct WindowTab {
     TocTree* currToc = nullptr;   // not owned by us
     TabState* tabState = nullptr; // when lazy loading
     Annotation* selectedAnnotation = nullptr;
+    Vec<Annotation*> selectedAnnotations;
 #if !defined(SUMATRA_NG)
     HWND hwndPDFInfo = nullptr;
     HWND hwndPDFOutline = nullptr;

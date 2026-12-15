@@ -206,6 +206,13 @@ static void RebuildList(AnnotFilterToolbar* f) {
             }
         }
     }
+    if (len(keepSel) == 0) {
+        if (WindowTab* tab = FilterTab(f)) {
+            for (Annotation* a : tab->selectedAnnotations) {
+                VecAppend(keepSel, a);
+            }
+        }
+    }
     VecReset(f->visibleAnnots);
     for (Annotation* annot : f->annotations) {
         if (AnnotMatches(annot, f->filter)) {
@@ -386,7 +393,6 @@ static void OnFilterTextChanged(AnnotFilterToolbar* f) {
         return;
     }
     WindowTab* tab = FilterTab(f);
-    Annotation* keep = tab ? tab->selectedAnnotation : nullptr;
     SetAnnotFilter(f->filter, f->filterWords, e->GetTextTemp());
     LoadAnnotations(f);
     RebuildList(f);
@@ -394,10 +400,32 @@ static void OnFilterTextChanged(AnnotFilterToolbar* f) {
     if (!lb) {
         return;
     }
-    int idx = keep ? VecFind(f->visibleAnnots, keep) : -1;
-    if (idx >= 0) {
-        lb->SetCurrentSelection(idx);
-        return;
+    if (tab && len(tab->selectedAnnotations) > 0) {
+        Vec<Annotation*> visSel;
+        for (Annotation* a : tab->selectedAnnotations) {
+            if (VecFind(f->visibleAnnots, a) >= 0) {
+                VecAppend(visSel, a);
+            }
+        }
+        if (len(visSel) > 0) {
+            if (!tab->selectedAnnotation || VecFind(visSel, tab->selectedAnnotation) < 0) {
+                tab->selectedAnnotation = visSel[0];
+                if (IsMainWindowValidAndNotClosing(f->win)) {
+                    UpdateAnnotEditToolbar(f->win);
+                }
+            }
+            int caretIdx = VecFind(f->visibleAnnots, tab->selectedAnnotation);
+            lb->SetCurrentSelection(caretIdx);
+            for (Annotation* a : visSel) {
+                int i = VecFind(f->visibleAnnots, a);
+                if (i >= 0 && !lb->IsSelected(i)) {
+                    lb->ToggleSelected(i);
+                }
+            }
+            lb->Invalidate();
+            UpdateFloatButtons(f);
+            return;
+        }
     }
     if (len(f->visibleAnnots) > 0) {
         lb->SetCurrentSelection(0);
@@ -573,26 +601,35 @@ static void DeleteFloatSelected(AnnotFilterWindow* w) {
             VecAppend(toDelete, a);
         }
     }
-    if (len(toDelete) == 0) {
-        if (tab->selectedAnnotation) {
+    if (len(toDelete) == 0 && tab) {
+        for (Annotation* a : tab->selectedAnnotations) {
+            VecAppend(toDelete, a);
+        }
+        if (len(toDelete) == 0 && tab->selectedAnnotation) {
             VecAppend(toDelete, tab->selectedAnnotation);
         }
     }
     if (len(toDelete) == 0) {
         return;
     }
-    Annotation* keepSelected = tab->selectedAnnotation;
-    if (VecContains(toDelete, keepSelected)) {
-        keepSelected = nullptr;
+    EngineBase* engine = tab->GetEngine();
+    bool hasOp = engine && EngineSupportsAnnotations(engine);
+    if (hasOp) {
+        EngineMupdfBeginOperation(engine, len(toDelete) > 1 ? "Delete annotations" : "Delete annotation");
     }
     for (Annotation* annot : toDelete) {
         DetachAnnotationFromUI(annot);
         DeleteAnnotation(annot);
     }
+    if (hasOp) {
+        EngineMupdfEndOperation(engine);
+    }
     RefreshAnnotationLists(tab);
-    SetSelectedAnnotation(tab, keepSelected);
     if (IsMainWindowValidAndNotClosing(w->win)) {
         MainWindowRerender(w->win);
+        ToolbarUpdateStateForWindow(w->win, true);
+        UpdateAnnotEditToolbar(w->win);
+        UpdateAnnotFilterToolbar(w->win);
     }
 }
 
@@ -689,8 +726,11 @@ static void UpdateFloatButtons(AnnotFilterToolbar* f) {
             nSel = 1;
         }
     }
-    if (nSel == 0 && tab && tab->selectedAnnotation) {
-        nSel = 1;
+    if (nSel == 0 && tab) {
+        nSel = len(tab->selectedAnnotations);
+        if (nSel == 0 && tab->selectedAnnotation) {
+            nSel = 1;
+        }
     }
     if (w->notePreview && w->listBox) {
         Annotation* annot = VisibleAnnotAt(f, w->listBox->GetCurrentSelection());
@@ -1060,6 +1100,44 @@ static AnnotFilterWindow* CreateAnnotFilterWindow(MainWindow* win) {
     return w;
 }
 
+static void SyncListSelectionFromTab(AnnotFilterToolbar* f) {
+    VirtListBox* lb = ActiveList(f);
+    if (!lb) {
+        return;
+    }
+    WindowTab* tab = FilterTab(f);
+    if (tab && len(tab->selectedAnnotations) > 1) {
+        int caretIdx = tab->selectedAnnotation ? VecFind(f->visibleAnnots, tab->selectedAnnotation) : -1;
+        if (caretIdx < 0) {
+            for (Annotation* a : tab->selectedAnnotations) {
+                int i = VecFind(f->visibleAnnots, a);
+                if (i >= 0) {
+                    caretIdx = i;
+                    break;
+                }
+            }
+        }
+        lb->SetCurrentSelection(caretIdx);
+        for (Annotation* a : tab->selectedAnnotations) {
+            int i = VecFind(f->visibleAnnots, a);
+            if (i >= 0 && !lb->IsSelected(i)) {
+                lb->ToggleSelected(i);
+            }
+        }
+        lb->Invalidate();
+        return;
+    }
+    Annotation* keep = tab ? tab->selectedAnnotation : nullptr;
+    int idx = keep ? VecFind(f->visibleAnnots, keep) : -1;
+    if (idx >= 0) {
+        if (lb->GetCurrentSelection() != idx || lb->SelectedCount() != 1) {
+            lb->SetCurrentSelection(idx);
+        }
+    } else if (lb->GetCurrentSelection() >= 0 || lb->SelectedCount() > 0) {
+        lb->SetCurrentSelection(-1);
+    }
+}
+
 void ShowAnnotFilterWindow(MainWindow* win) {
     AnnotFilterToolbar* f = GetOrCreate(win);
     if (!f) {
@@ -1074,6 +1152,7 @@ void ShowAnnotFilterWindow(MainWindow* win) {
     StartLoadingAnnotationsForUi(win->CurrentTab());
     LoadAnnotations(f);
     RebuildList(f);
+    SyncListSelectionFromTab(f);
     UpdateFloatButtons(f);
     PositionAnnotFilterWindow(f->floatWnd);
     Rect wr = HwndWindowRect(f->floatWnd->hwnd);
@@ -1126,17 +1205,7 @@ void UpdateAnnotFilterToolbar(MainWindow* win) {
         HideAnnotFilterWindow(win);
         return;
     }
-    Edit* e = ActiveEdit(f);
-    bool filterFocused = e && e->IsFocused();
-    VirtListBox* lb = ActiveList(f);
-    if (lb && !filterFocused) {
-        WindowTab* tab = FilterTab(f);
-        Annotation* keep = tab ? tab->selectedAnnotation : nullptr;
-        int idx = keep ? VecFind(f->visibleAnnots, keep) : -1;
-        if (idx >= 0 && lb->GetCurrentSelection() != idx) {
-            lb->SetCurrentSelection(idx);
-        }
-    }
+    SyncListSelectionFromTab(f);
     UpdateCue(f);
     UpdateFloatButtons(f);
 }
@@ -1196,6 +1265,7 @@ void ApplyAnnotFilterText(MainWindow* win, Str text) {
     SetAnnotFilter(f->filter, f->filterWords, text);
     LoadAnnotations(f);
     RebuildList(f);
+    SyncListSelectionFromTab(f);
     UpdateFloatButtons(f);
     Edit* e = ActiveEdit(f);
     if (e) {

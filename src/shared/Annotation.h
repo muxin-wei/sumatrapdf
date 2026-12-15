@@ -231,3 +231,9 @@ void FreeAnnotationClipboard();
 Annotation* PasteCopiedAnnotation(EngineBase*, int pageNo, PointF topLeft);
 
 AnnotationType CmdIdToAnnotationType(int cmdId);
+
+bool AnnotationSelectionContains(const Vec<Annotation*>& sel, Annotation* annot);
+void AnnotationSelectionSet(Vec<Annotation*>& sel, Annotation*& anchor, Annotation* annot);
+void AnnotationSelectionToggle(Vec<Annotation*>& sel, Annotation*& anchor, Annotation* annot);
+bool AnnotationSelectionAdd(Vec<Annotation*>& sel, Annotation*& anchor, Annotation* annot);
+bool AnnotationSelectionRemove(Vec<Annotation*>& sel, Annotation*& anchor, Annotation* annot);

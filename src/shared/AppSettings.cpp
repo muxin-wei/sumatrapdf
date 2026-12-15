@@ -921,6 +921,7 @@ bool LoadSettings() {
     }
     setMinMax(gprefs->toolbarSize, 8, 64);
     setMinMax(gprefs->annotations.freeTextOpacity, 0, 100);
+    setMinMax(gprefs->annotations.popupOpacity, kAnnotPopupOpacityMin, 100);
     setMinMax(gprefs->saveMemory, 0, 100);
 
     if (SeqStrIndexIS(gScrollbarModeNames, gprefs->scrollbars) < 0) {
@@ -1188,6 +1189,26 @@ constexpr int kMinFontSize = 9;
 int GetAnnotPopupFontSize() {
     int fntSize = gSettings->annotations.popupFontSize;
     return fntSize >= kMinFontSize ? fntSize : 0;
+}
+
+// Annotations.PopupOpacity in percent (kAnnotPopupOpacityMin..100); 100 is opaque
+int GetAnnotPopupOpacity() {
+    if (!gSettings) {
+        return 100;
+    }
+    return std::clamp(gSettings->annotations.popupOpacity, kAnnotPopupOpacityMin, 100);
+}
+
+void SetAnnotPopupOpacity(int percent) {
+    if (!gSettings) {
+        return;
+    }
+    int clamped = std::clamp(percent, kAnnotPopupOpacityMin, 100);
+    if (gSettings->annotations.popupOpacity == clamped) {
+        return;
+    }
+    gSettings->annotations.popupOpacity = clamped;
+    ScheduleSaveSettings();
 }
 
 #if !defined(SUMATRA_NG)

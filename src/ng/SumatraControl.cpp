@@ -929,6 +929,8 @@ static Str MarkupTypeName(AnnotationType tp) {
             return StrL("FileAttachment");
         case AnnotationType::FreeText:
             return StrL("FreeText");
+        case AnnotationType::Text:
+            return StrL("Text");
         default:
             return StrL("other");
     }
@@ -1028,7 +1030,8 @@ static TempStr MarkupAnnotsResultTemp(Str action, int x, int y, int* exitCodeOut
         bool isRedact = tp == AnnotationType::Redact;
         bool isFileAttachment = tp == AnnotationType::FileAttachment;
         bool isFreeText = tp == AnnotationType::FreeText;
-        if (!isMarkup && !isShape && !isStamp && !isRedact && !isFileAttachment && !isFreeText) {
+        bool isText = tp == AnnotationType::Text;
+        if (!isMarkup && !isShape && !isStamp && !isRedact && !isFileAttachment && !isFreeText && !isText) {
             continue;
         }
         Str typeName = MarkupTypeName(tp);
@@ -1045,7 +1048,7 @@ static TempStr MarkupAnnotsResultTemp(Str action, int x, int y, int* exitCodeOut
             n++;
             continue;
         }
-        if (isShape || isStamp || isFileAttachment || isFreeText) {
+        if (isShape || isStamp || isFileAttachment || isFreeText || isText) {
             RectF r = GetRect(a);
             Rect screen = FrameScreenRect(win, dm->CvtToScreen(PageNo(a), r));
             out.Append(fmt("type=%s page=%d rect=%g,%g,%g,%g screen=%d,%d,%d,%d\n", typeName, PageNo(a), r.x, r.y, r.dx,
@@ -1087,6 +1090,9 @@ static TempStr MarkupAnnotsResultTemp(Str action, int x, int y, int* exitCodeOut
                     out.Append(fmt("inkRect=%g,%g,%g,%g\n", x0, y0, x1 - x0, y1 - y0));
                 }
             }
+            out.Append(StrL("color="));
+            SerializePdfColor(GetColor(a), out);
+            out.Append(StrL("\n"));
             n++;
             continue;
         }
@@ -1127,10 +1133,10 @@ static TempStr MarkupAnnotsResultTemp(Str action, int x, int y, int* exitCodeOut
     int canRedo = EngineMupdfCanRedo(engine) ? 1 : 0;
     int modified = EngineHasUnsavedAnnotations(engine) ? 1 : 0;
     out.Append(fmt("undo canUndo=%d canRedo=%d modified=%d\n", canUndo, canRedo, modified));
-    bool selectedHover = tab->selectedAnnotation && tab->selectedAnnotation == win->annotationUnderCursor;
-    out.Append(fmt("state selected=%d hover=%d editToolbar=%d notification=%d selectedHover=%d\n",
+    bool selectedHover = tab->selectedAnnotation && IsAnnotationSelected(tab, win->annotationUnderCursor);
+    out.Append(fmt("state selected=%d hover=%d editToolbar=%d notification=%d selectedHover=%d selectedCount=%d\n",
                    tab->selectedAnnotation ? 1 : 0, win->annotationUnderCursor ? 1 : 0,
-                   win->pdfAnnotationsToolbarEnabled ? 1 : 0, 0, selectedHover ? 1 : 0));
+                   win->pdfAnnotationsToolbarEnabled ? 1 : 0, 0, selectedHover ? 1 : 0, len(tab->selectedAnnotations)));
     out.Append(AnnotEditToolbarStateTemp(win));
     out.Append(AnnotFilterToolbarStateTemp(win));
     out.Append(AnnotationHoverOverlayStateTemp(win));

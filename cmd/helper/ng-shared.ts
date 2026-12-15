@@ -225,6 +225,8 @@ export const sharedFiles = [
   "src/shared/AIAntiGravity.cpp",
   "src/shared/AIChatCommon.cpp",
   "src/shared/AIChatCommon.h",
+  "src/shared/AIChatModelLogic.cpp",
+  "src/shared/AIChatModelLogic.h",
   "src/shared/AIChatPanel.h",
   "src/shared/AIClaudeCode.cpp",
   "src/shared/AICodexBuild.cpp",

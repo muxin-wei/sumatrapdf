@@ -1450,6 +1450,7 @@
     <ClInclude Include="..\src\gui\win\WinGui.h" />
     <ClInclude Include="..\src\resource.h" />
     <ClInclude Include="..\src\shared\AIChatCommon.h" />
+    <ClInclude Include="..\src\shared\AIChatModelLogic.h" />
     <ClInclude Include="..\src\shared\AIChatPanel.h" />
     <ClInclude Include="..\src\shared\AIChatPanelCommon.h" />
     <ClInclude Include="..\src\shared\Accelerators.h" />
@@ -2129,6 +2130,7 @@
     <ClCompile Include="..\src\shared\AIChatCommon.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
     </ClCompile>
+    <ClCompile Include="..\src\shared\AIChatModelLogic.cpp" />
     <ClCompile Include="..\src\shared\AIChatPanelCommon.cpp" />
     <ClCompile Include="..\src\shared\AIClaudeCode.cpp" />
     <ClCompile Include="..\src\shared\AICodexBuild.cpp" />

@@ -38,16 +38,6 @@
 #define NOTO_TANGUT 0
 #endif
 
-/* Define some extra scripts for special fonts. */
-enum {
-    MUPDF_SCRIPT_MUSIC = UCDN_LAST_SCRIPT + 1,
-    MUPDF_SCRIPT_MATH,
-    MUPDF_SCRIPT_SYMBOLS,
-    MUPDF_SCRIPT_SYMBOLS2,
-    MUPDF_SCRIPT_EMOJI,
-    MUPDF_SCRIPT_CJKV
-};
-
 enum {
     BOLD = 1,
     ITALIC = 2

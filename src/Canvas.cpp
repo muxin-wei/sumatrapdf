@@ -591,9 +591,81 @@ static void OnHScroll(MainWindow* win, WPARAM wp) {
     }
 }
 
+struct AnnotDragItem {
+    Annotation* annot = nullptr;
+    RectF startRect{};
+    Rect screenRect{};
+};
+
+struct AnnotMultiDragState {
+    MainWindow* win = nullptr;
+    Point anchorPt;
+    Vec<AnnotDragItem> items;
+};
+
+static Vec<AnnotMultiDragState*> gAnnotMultiDrags;
+
+static AnnotMultiDragState* FindAnnotMultiDrag(MainWindow* win, bool create) {
+    for (AnnotMultiDragState* s : gAnnotMultiDrags) {
+        if (s->win == win) {
+            return s;
+        }
+    }
+    if (!create) {
+        return nullptr;
+    }
+    auto* s = new AnnotMultiDragState();
+    s->win = win;
+    VecAppend(gAnnotMultiDrags, s);
+    return s;
+}
+
+void ClearAnnotMultiDrag(MainWindow* win) {
+    for (int i = 0; i < len(gAnnotMultiDrags); i++) {
+        if (gAnnotMultiDrags[i]->win == win) {
+            delete gAnnotMultiDrags[i];
+            VecRemoveAt(gAnnotMultiDrags, i);
+            return;
+        }
+    }
+}
+
+void DetachAnnotFromMultiDrag(Annotation* annot) {
+    if (!annot) {
+        return;
+    }
+    for (int i = len(gAnnotMultiDrags) - 1; i >= 0; i--) {
+        AnnotMultiDragState* st = gAnnotMultiDrags[i];
+        for (int j = len(st->items) - 1; j >= 0; j--) {
+            if (st->items[j].annot == annot) {
+                VecRemoveAt(st->items, j);
+            }
+        }
+        if (len(st->items) == 0) {
+            delete st;
+            VecRemoveAt(gAnnotMultiDrags, i);
+        }
+    }
+}
+
 static void DrawMovePattern(MainWindow* win, Point pt, Size size) {
     HWND hwnd = win->hwndCanvas;
     HDC hdc = GetDC(hwnd);
+    AnnotMultiDragState* st = FindAnnotMultiDrag(win, false);
+    if (st && len(st->items) > 0) {
+        int dx = pt.x - st->anchorPt.x;
+        int dy = pt.y - st->anchorPt.y;
+        for (const AnnotDragItem& it : st->items) {
+            int x = it.screenRect.x + dx;
+            int y = it.screenRect.y + dy;
+            SetBrushOrgEx(hdc, x, y, nullptr);
+            HBRUSH hbrushOld = (HBRUSH)SelectObject(hdc, win->brMovePattern);
+            PatBlt(hdc, x, y, it.screenRect.dx, it.screenRect.dy, PATINVERT);
+            SelectObject(hdc, hbrushOld);
+        }
+        ReleaseDC(hwnd, hdc);
+        return;
+    }
     auto [x, y] = pt;
     auto [dx, dy] = size;
     x += win->annotationBeingMovedOffset.x;
@@ -643,10 +715,16 @@ static LPWSTR GetCursorForResizeHandle(ResizeHandle handle) {
 static bool StopDraggingAnnotation(MainWindow* win, int x, int y, bool aborted) {
     Annotation* annot = win->annotationBeingDragged;
     if (!annot) {
+        ClearAnnotMultiDrag(win);
         return false;
     }
     DrawMovePattern(win, win->dragPrevPos, win->annotationBeingMovedSize);
 
+    Vec<AnnotDragItem> items;
+    if (AnnotMultiDragState* st = FindAnnotMultiDrag(win, false)) {
+        items = st->items;
+    }
+    ClearAnnotMultiDrag(win);
     win->annotationBeingDragged = nullptr;
     if (aborted) {
         return true;
@@ -658,19 +736,47 @@ static bool StopDraggingAnnotation(MainWindow* win, int x, int y, bool aborted) 
     Point pt{x, y};
     int pageNo = dm->GetPageNoByPoint(pt);
     // we can only move annotation within the same page
-    if (pageNo == PageNo(annot)) {
+    if (pageNo == PageNo(annot) && AnnotationIsLive(annot)) {
         Rect rScreen{x, y, 1, 1};
         RectF r = dm->CvtFromScreen(rScreen, pageNo);
-        RectF ar = GetRect(annot);
-        r.dx = ar.dx;
-        r.dy = ar.dy;
-        // logf("prev rect: x=%.2f, y=%.2f, dx=%.2f, dy=%.2f\n", ar.x, ar.y, ar.dx, ar.dy);
-        // logf(" new rect: x=%.2f, y=%.2f, dx=%.2f, dy=%.2f\n", r.x, r.y, r.dx, r.dy);
-        SetRect(annot, r);
+        RectF anchorStart = GetRect(annot);
+        for (const AnnotDragItem& it : items) {
+            if (it.annot == annot) {
+                anchorStart = it.startRect;
+                break;
+            }
+        }
+        float dxPage = r.x - anchorStart.x;
+        float dyPage = r.y - anchorStart.y;
+        EngineBase* engine = win->CurrentTab() ? win->CurrentTab()->GetEngine() : nullptr;
+        bool hasOp = engine && EngineSupportsAnnotations(engine);
+        if (hasOp) {
+            EngineMupdfBeginOperation(engine, len(items) > 1 ? "Move annotations" : "Move annotation");
+        }
+        if (len(items) > 0) {
+            for (const AnnotDragItem& it : items) {
+                if (!AnnotationIsLive(it.annot)) {
+                    continue;
+                }
+                RectF nr = it.startRect;
+                nr.x += dxPage;
+                nr.y += dyPage;
+                SetRect(it.annot, nr);
+            }
+        } else {
+            RectF nr = anchorStart;
+            nr.x += dxPage;
+            nr.y += dyPage;
+            SetRect(annot, nr);
+        }
+        if (hasOp) {
+            EngineMupdfEndOperation(engine);
+        }
         NotifyAnnotationsChanged(win->CurrentTab());
         MainWindowRerender(win);
         ToolbarUpdateStateForWindow(win, true);
         UpdateAnnotFilterToolbar(win);
+        UpdateAnnotEditToolbar(win);
     }
     return true;
 }
@@ -704,15 +810,25 @@ bool NudgeSelectedAnnotation(MainWindow* win, WPARAM key) {
     if (!dm || !AnnotationIsLive(annot) || win->annotationBeingDragged) {
         return false;
     }
-    if (!AnnotationCanBeMoved(annot->type) || annot->type == AnnotationType::Widget) {
+    int pageNo = PageNo(annot);
+    Vec<Annotation*> moveables;
+    for (Annotation* a : tab->selectedAnnotations) {
+        if (AnnotationIsLive(a) && PageNo(a) == pageNo && AnnotationCanBeMoved(a->type) &&
+            a->type != AnnotationType::Widget) {
+            VecAppend(moveables, a);
+        }
+    }
+    if (len(moveables) == 0 && AnnotationCanBeMoved(annot->type) && annot->type != AnnotationType::Widget) {
+        VecAppend(moveables, annot);
+    }
+    if (len(moveables) == 0) {
         return false;
     }
 
     // the screen step as a page-space offset (handles zoom and rotation);
     // moving in page space avoids rounding back to the old spot at odd zooms
     int step = DpiScale(IsShiftPressed() ? kNudgeStepShift : kNudgeStep);
-    int pageNo = PageNo(annot);
-    RectF ar = GetRect(annot);
+    RectF ar = GetRect(moveables[0]);
     Point from = dm->CvtToScreen(pageNo, PointF{ar.x, ar.y});
     Point to{from.x + (dir.x * step), from.y + (dir.y * step)};
     if (dm->GetPageNoByPoint(to) != pageNo) {
@@ -720,10 +836,22 @@ bool NudgeSelectedAnnotation(MainWindow* win, WPARAM key) {
     }
     PointF pFrom = dm->CvtFromScreen(from, pageNo);
     PointF pTo = dm->CvtFromScreen(to, pageNo);
-    RectF r = ar;
-    r.x += pTo.x - pFrom.x;
-    r.y += pTo.y - pFrom.y;
-    SetRect(annot, r);
+    float dxPage = pTo.x - pFrom.x;
+    float dyPage = pTo.y - pFrom.y;
+    EngineBase* engine = tab->GetEngine();
+    bool hasOp = engine && EngineSupportsAnnotations(engine);
+    if (hasOp) {
+        EngineMupdfBeginOperation(engine, len(moveables) > 1 ? "Move annotations" : "Move annotation");
+    }
+    for (Annotation* a : moveables) {
+        RectF r = GetRect(a);
+        r.x += dxPage;
+        r.y += dyPage;
+        SetRect(a, r);
+    }
+    if (hasOp) {
+        EngineMupdfEndOperation(engine);
+    }
 
     // the selection box and edit toolbar follow right away, over the old page
     // bitmap; the page and the rest of the UI update once the keys pause
@@ -799,6 +927,7 @@ void CancelDrag(MainWindow* win) {
     auto pt = win->dragPrevPos;
     auto [x, y] = pt;
     StopMouseDrag(win, x, y, true);
+    ClearAnnotMultiDrag(win);
     win->mouseAction = MouseAction::None;
     win->linkOnLastButtonDown = nullptr;
     win->annotationBeingDragged = nullptr;
@@ -1147,8 +1276,9 @@ static void OnMouseMove(MainWindow* win, int x, int y, WPARAM key) {
             // no hover effects for anything but the annotation being edited
             Annotation* locked = AnnotationLockingMouse(win);
             if (locked) {
-                bool onLocked = dm->GetAnnotationAtPos(pos, locked) == locked;
-                win->annotationUnderCursor = onLocked ? locked : nullptr;
+                Annotation* hit = dm->GetAnnotationAtPos(pos, locked);
+                bool onLocked = IsAnnotationSelected(win->CurrentTab(), hit);
+                win->annotationUnderCursor = onLocked ? hit : nullptr;
                 if (win->annotationUnderCursor != prev) {
                     ScheduleRepaint(win, 0);
                 }
@@ -1263,6 +1393,7 @@ static void OnMouseMove(MainWindow* win, int x, int y, WPARAM key) {
 }
 
 static void StartAnnotationDrag(MainWindow* win, Annotation* annot, Point& pt) {
+    ClearAnnotMultiDrag(win);
     win->annotationBeingDragged = annot;
     DisplayModel* dm = win->AsFixed();
     CreateMovePatternLazy(win);
@@ -1273,6 +1404,25 @@ static void StartAnnotationDrag(MainWindow* win, Annotation* annot, Point& pt) {
     int offsetX = rScreen.x - pt.x;
     int offsetY = rScreen.y - pt.y;
     win->annotationBeingMovedOffset = Point{offsetX, offsetY};
+
+    AnnotMultiDragState* st = FindAnnotMultiDrag(win, true);
+    st->anchorPt = pt;
+    WindowTab* tab = win->CurrentTab();
+    if (tab) {
+        for (Annotation* a : tab->selectedAnnotations) {
+            if (!AnnotationIsLive(a) || PageNo(a) != pageNo) {
+                continue;
+            }
+            if (!AnnotationCanBeMoved(a->type) || a->type == AnnotationType::Widget) {
+                continue;
+            }
+            RectF ar = GetRect(a);
+            VecAppend(st->items, AnnotDragItem{a, ar, dm->CvtToScreen(pageNo, ar)});
+        }
+    }
+    if (len(st->items) == 0) {
+        VecAppend(st->items, AnnotDragItem{annot, r, rScreen});
+    }
     DrawMovePattern(win, pt, win->annotationBeingMovedSize);
 }
 
@@ -1384,6 +1534,10 @@ static bool MouseHasCtrl(WPARAM key) {
     return IsCtrlPressed() || bit::IsMaskSet(key, (WPARAM)MK_CONTROL);
 }
 
+static bool MouseHasShift(WPARAM key) {
+    return IsShiftPressed() || bit::IsMaskSet(key, (WPARAM)MK_SHIFT);
+}
+
 static void OpenOrSelectEditAnnotation(WindowTab* tab, Annotation* annot, Point clickPt) {
     if (!tab || !annot) {
         return;
@@ -1452,23 +1606,29 @@ static void OnMouseLeftButtonDown(MainWindow* win, int x, int y, WPARAM key) {
         return;
     }
 
+    WindowTab* tab = win->CurrentTab();
+    bool hasCtrl = MouseHasCtrl(key);
+    bool hasShift = MouseHasShift(key);
+    bool hasMultiMod = hasCtrl || hasShift;
+
     // Edit PDF with an annotation selected: a press anywhere but on that
     // annotation or its resize handles only deselects it
     Annotation* locked = AnnotationLockingMouse(win);
     if (locked) {
-        bool onHandle =
-            AnnotationCanBeResized(locked->type) && GetResizeHandleAt(win, pt, locked) != ResizeHandle::None;
-        bool onLocked = dm->GetAnnotationAtPos(pt, locked) == locked;
+        bool onHandle = len(tab->selectedAnnotations) <= 1 && AnnotationCanBeResized(locked->type) &&
+                        GetResizeHandleAt(win, pt, locked) != ResizeHandle::None;
+        Annotation* hit = IsPlacingHighlighterAnnotation(win) ? nullptr : dm->GetAnnotationAtPos(pt, locked);
+        bool onLocked = IsAnnotationSelected(tab, hit);
         if (!onHandle && !onLocked) {
-            if (!AnnotContentsEditJustEnded()) {
-                SetSelectedAnnotation(win->CurrentTab(), nullptr);
+            if (!(hit && hasMultiMod)) {
+                if (!AnnotContentsEditJustEnded()) {
+                    SetSelectedAnnotation(tab, nullptr);
+                }
+                gPressOnlyDeselected = true;
+                return;
             }
-            gPressOnlyDeselected = true;
-            return;
-        }
-        // one that can't be moved has nothing to drag. Text markup is the
-        // exception: a press on it still selects the text under it (#6166)
-        if (!onHandle && !AnnotationCanBeMoved(locked->type) && !AnnotationIsTextMarkup(locked->type)) {
+        } else if (!onHandle && !hasMultiMod && hit && !AnnotationCanBeMoved(hit->type) &&
+                   !AnnotationIsTextMarkup(hit->type)) {
             return;
         }
     }
@@ -1502,7 +1662,6 @@ static void OnMouseLeftButtonDown(MainWindow* win, int x, int y, WPARAM key) {
         return;
     }
 
-    WindowTab* tab = win->CurrentTab();
     // PDF form filling: clicking a checkbox / radio-button toggles it; clicking a
     // text or choice field starts in-place editing. Widgets are hit-tested on
     // their own list (GetWidgetAtPos), separate from markup annotations. Consume
@@ -1528,7 +1687,8 @@ static void OnMouseLeftButtonDown(MainWindow* win, int x, int y, WPARAM key) {
     // before hit-testing other annotations: otherwise an overlapping annot
     // steals the click, selection jumps, and we resize the wrong one (#5818).
     ResizeHandle resizeHandle = ResizeHandle::None;
-    if (tab->selectedAnnotation && AnnotationCanBeResized(tab->selectedAnnotation->type)) {
+    if (!hasMultiMod && tab && len(tab->selectedAnnotations) <= 1 && tab->selectedAnnotation &&
+        AnnotationCanBeResized(tab->selectedAnnotation->type)) {
         resizeHandle = GetResizeHandleAt(win, pt, tab->selectedAnnotation);
     }
     if (resizeHandle != ResizeHandle::None) {
@@ -1542,28 +1702,43 @@ static void OnMouseLeftButtonDown(MainWindow* win, int x, int y, WPARAM key) {
     // the highlighter only selects text: a click never picks an annotation
     Annotation* annot =
         IsPlacingHighlighterAnnotation(win) ? nullptr : dm->GetAnnotationAtPos(pt, tab->selectedAnnotation);
-    if (MouseHasCtrl(key) && annot && tab) {
+    if (hasCtrl && annot && tab) {
         EnablePdfAnnotationsToolbar(win);
     }
     bool editPdf = win->pdfAnnotationsToolbarEnabled;
+    if (editPdf && annot && tab && hasMultiMod) {
+        if (AnnotationIsTextMarkup(annot->type) && !IsAnnotationSelected(tab, annot)) {
+            SetAnnotEditToolbarClickPos(annot, dm->CvtFromScreen(pt, PageNo(annot)));
+        }
+        if (hasCtrl) {
+            ToggleSelectedAnnotation(tab, annot);
+        } else {
+            AddSelectedAnnotation(tab, annot);
+        }
+        HideAnnotationHoverOverlay(win);
+        win->textDragPending = false;
+        return;
+    }
+    bool clickThroughTextMarkup = false;
     if (editPdf && annot && !AnnotationCanBeMoved(annot->type)) {
         // highlight / underline / squiggly / strike-out sit on text. A plain
-        // click starts a selection (issue #6166); Ctrl+click still selects.
-        bool clickThrough = AnnotationIsTextMarkup(annot->type) && !MouseHasCtrl(key);
+        // click starts a selection (issue #6166); Ctrl/Shift+click still selects.
+        bool clickThrough = AnnotationIsTextMarkup(annot->type) && !(hasCtrl || hasShift);
         if (!clickThrough) {
             OpenOrSelectEditAnnotation(tab, annot, pt);
             win->textDragPending = false;
             return;
         }
+        clickThroughTextMarkup = true;
     }
     bool isMoveableAnnot = annot && AnnotationCanBeMoved(annot->type) && annot->type != AnnotationType::Widget;
     // Selecting / dragging an annotation is Edit PDF (Ctrl+click turns that
     // on above). A click outside that mode must stay a page click. An
     // annotation already selected (just created) can still be dragged.
-    if (isMoveableAnnot && !editPdf && annot != tab->selectedAnnotation) {
+    if (isMoveableAnnot && !editPdf && !IsAnnotationSelected(tab, annot)) {
         isMoveableAnnot = false;
     }
-    if (isMoveableAnnot && annot != tab->selectedAnnotation) {
+    if (isMoveableAnnot && !IsAnnotationSelected(tab, annot)) {
         // clicking a shape annotation selects it, so it can be moved /
         // resized right away. Only these: the text markup annotations
         // (highlight and friends) lie on top of text, where a click has to
@@ -1582,7 +1757,11 @@ static void OnMouseLeftButtonDown(MainWindow* win, int x, int y, WPARAM key) {
             // annotation the text was written to stays selected
             bool keepSelected = AnnotContentsEditJustEnded();
             if (!keepSelected) {
-                SetSelectedAnnotation(tab, nullptr);
+                if (clickThroughTextMarkup && !dm->IsOverText(pt)) {
+                    OpenOrSelectEditAnnotation(tab, annot, pt);
+                } else {
+                    SetSelectedAnnotation(tab, nullptr);
+                }
             }
             // over text, keep going so the press can start a selection even
             // if a highlight was selected (issue #6166)
@@ -1843,7 +2022,7 @@ static void OnMouseLeftButtonUp(MainWindow* win, int x, int y, WPARAM key) {
         }
     }
 
-    if (clickedAnnot && tab && clickedAnnot == tab->selectedAnnotation) {
+    if (clickedAnnot && tab && IsAnnotationSelected(tab, clickedAnnot) && len(tab->selectedAnnotations) <= 1) {
         return;
     }
 
@@ -1962,9 +2141,9 @@ static void OnMouseLeftButtonDblClk(MainWindow* win, int x, int y, WPARAM key) {
     Annotation* locked = AnnotationLockingMouse(win);
     if (locked) {
         DisplayModel* dmLocked = win->AsFixed();
-        bool onLocked = dmLocked && dmLocked->GetAnnotationAtPos(Point{x, y}, locked) == locked;
-        if (onLocked && Type(locked) == AnnotationType::FreeText) {
-            StartFreeTextInPlaceEdit(win, locked);
+        Annotation* hit = dmLocked ? dmLocked->GetAnnotationAtPos(Point{x, y}, locked) : nullptr;
+        if (hit && IsAnnotationSelected(win->CurrentTab(), hit) && Type(hit) == AnnotationType::FreeText) {
+            StartFreeTextInPlaceEdit(win, hit);
         }
         return;
     }
@@ -2098,7 +2277,8 @@ static void OnMouseRightButtonDown(MainWindow* win, int x, int y) {
     }
     // while an annotation is selected, only it has a context menu
     Annotation* locked = AnnotationLockingMouse(win);
-    if (locked && win->AsFixed() && win->AsFixed()->GetAnnotationAtPos(Point{x, y}, locked) != locked) {
+    if (locked && win->AsFixed() &&
+        !IsAnnotationSelected(win->CurrentTab(), win->AsFixed()->GetAnnotationAtPos(Point{x, y}, locked))) {
         return;
     }
     if (MouseAction::Scrolling == win->mouseAction) {
@@ -2602,7 +2782,7 @@ static bool gDrawOldStyleAnnotationRect = false;
 static void PaintHoveredAnnotationMark(MainWindow* win, HDC hdc, DisplayModel* dm) {
     WindowTab* tab = win ? win->CurrentTab() : nullptr;
     Annotation* annot = win ? win->annotationUnderCursor : nullptr;
-    if (!win || !win->pdfAnnotationsToolbarEnabled || !tab || !annot || annot == tab->selectedAnnotation) {
+    if (!win || !win->pdfAnnotationsToolbarEnabled || !tab || !annot || IsAnnotationSelected(tab, annot)) {
         return;
     }
     int pageNo = annot->pageNo;
@@ -2619,7 +2799,30 @@ static void PaintHoveredAnnotationMark(MainWindow* win, HDC hdc, DisplayModel* d
 }
 
 NO_INLINE static void PaintCurrentEditAnnotationMark(WindowTab* tab, HDC hdc, DisplayModel* dm) {
-    if (!tab) {
+    if (!tab || len(tab->selectedAnnotations) == 0) {
+        return;
+    }
+    if (len(tab->selectedAnnotations) > 1) {
+        Gdiplus::Graphics gs(hdc);
+        Gdiplus::Color blue(255, 0, 80, 200);
+        Gdiplus::Pen pen(blue, 2);
+        pen.SetDashStyle(Gdiplus::DashStyleDot);
+        for (Annotation* annot : tab->selectedAnnotations) {
+            if (!AnnotationIsLive(annot)) {
+                continue;
+            }
+            int pageNo = annot->pageNo;
+            if (!dm->PageVisible(pageNo)) {
+                continue;
+            }
+            Rect rect = dm->CvtToScreen(pageNo, GetRect(annot));
+            if (!tab->didScrollToSelectedAnnotation && annot == tab->selectedAnnotation) {
+                dm->ScrollScreenToRect(pageNo, rect);
+                tab->didScrollToSelectedAnnotation = true;
+            }
+            rect.Inflate(DisplayModel::kAnnotMarkPadding, DisplayModel::kAnnotMarkPadding);
+            gs.DrawRectangle(&pen, rect.x, rect.y, rect.dx, rect.dy);
+        }
         return;
     }
     Annotation* annot = tab->selectedAnnotation;
@@ -3159,7 +3362,7 @@ static LRESULT OnSetCursorMouseNone(MainWindow* win, HWND hwnd) {
     Annotation* selected = tab->selectedAnnotation;
 
     // Check if hovering over resize handle of selected annotation
-    if (selected && AnnotationCanBeResized(selected->type)) {
+    if (len(tab->selectedAnnotations) <= 1 && selected && AnnotationCanBeResized(selected->type)) {
         ResizeHandle handle = GetResizeHandleAt(win, pt, selected);
         if (handle != ResizeHandle::None) {
             SetCursorCached(GetCursorForResizeHandle(handle));
@@ -3170,7 +3373,7 @@ static LRESULT OnSetCursorMouseNone(MainWindow* win, HWND hwnd) {
     // an annotation being edited: no hover cursors or tooltips for anything else
     if (AnnotationLockingMouse(win)) {
         win->DeleteToolTip();
-        bool onSelected = dm->GetAnnotationAtPos(pt, selected) == selected;
+        bool onSelected = IsAnnotationSelected(tab, dm->GetAnnotationAtPos(pt, selected));
         SetCursorCached(onSelected ? IDC_HAND : IDC_ARROW);
         return TRUE;
     }

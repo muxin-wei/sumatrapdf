@@ -16,7 +16,7 @@ void WebViewFlushBlock(MainWindow* win);
 void WebViewClearChat(MainWindow* win);
 void WebViewShowUnsupportedFileType(MainWindow* win);
 void SetAIChatWorking(MainWindow* win, bool /*working*/);
-WindowTab* FindAIChatUpdateTab(MainWindow* win, int pid, Str sessionId);
+WindowTab* FindAIChatUpdateTab(MainWindow* win, int pid, Str sessionId, WindowTab* hintTab = nullptr);
 
 // implemented by each app
 void WebViewEval(MainWindow* win, Str js, bool record = true);
@@ -40,7 +40,7 @@ void StopAIChat(MainWindow* win);
 MainWindow* AIChatUpdateWindow(HWND hwndFrame, MainWindow* win);
 bool AIChatPanelShown(MainWindow* win);
 void AIChatUpdateApplied(MainWindow* win);
-void OnAIChatFinished(MainWindow* win, AIChatProvider* p, AIChatTabState* st, bool isActiveTab);
+void OnAIChatFinished(MainWindow* win, AIChatProvider* p, WindowTab* tab, AIChatTabState* st, bool isActiveTab);
 
 extern AIChatCaptureSink* gAIChatCapture;
 

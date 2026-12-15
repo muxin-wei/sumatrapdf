@@ -46,7 +46,11 @@ TempStr AnnotationHoverOverlayStateTemp(MainWindow*);
 gpui::El* AnnotationHoverOverlayBuild(MainWindow*, gpui::Ctx*);
 
 void DeleteAnnotationAndUpdateUI(WindowTab*, Annotation*);
+void DeleteSelectedAnnotationsAndUpdateUI(WindowTab*);
 void SetSelectedAnnotation(WindowTab*, Annotation*);
+bool IsAnnotationSelected(WindowTab*, Annotation*);
+void ToggleSelectedAnnotation(WindowTab*, Annotation*);
+void AddSelectedAnnotation(WindowTab*, Annotation*);
 void RefreshAnnotationLists(WindowTab*);
 void NotifyAnnotationsChanged(WindowTab*);
 void StartLoadingAnnotationsForUi(WindowTab*);

@@ -879,7 +879,8 @@ Pixmap* RenderSelectionsAsPixmap(DisplayModel* dm, const Vec<SelectionOnPage>& s
     return combined;
 }
 
-Pixmap* RenderSelectionsWithPaddingAsPixmap(DisplayModel* dm, const Vec<SelectionOnPage>& selections, float padX, float padY) {
+Pixmap* RenderSelectionsWithPaddingAsPixmap(DisplayModel* dm, const Vec<SelectionOnPage>& selections, float padX,
+                                            float padY) {
     if (!dm || len(selections) == 0) {
         return nullptr;
     }
@@ -915,7 +916,8 @@ Pixmap* RenderSelectionsWithPaddingAsPixmap(DisplayModel* dm, const Vec<Selectio
             targetZoom *= scale;
         }
 
-        RenderPageArgs args(selection.pageNo, targetZoom, dm->PageRotation(selection.pageNo), &expanded, RenderTarget::Export);
+        RenderPageArgs args(selection.pageNo, targetZoom, dm->PageRotation(selection.pageNo), &expanded,
+                            RenderTarget::Export);
         Pixmap* pixmap = PixmapToBgra(engine->RenderPage(args));
         if (!pixmap) {
             continue;

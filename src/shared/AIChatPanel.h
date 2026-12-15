@@ -15,7 +15,7 @@ AIChatProvider* GetGrokBuildProvider();
 
 AIChatProvider* GetCodexBuildProvider();
 
-constexpr char kAntiGravityDefaultModel[] = "gemini-3.8-flash";
+constexpr char kAntiGravityDefaultModel[] = "gemini-4-neon";
 AIChatProvider* GetAntiGravityProvider();
 
 AIChatProvider* GetAIChatProvider(int providerId);

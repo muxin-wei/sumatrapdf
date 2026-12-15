@@ -17,6 +17,7 @@
 #include "Translations.h"
 #include "Theme.h"
 #include "EmbeddedResources.h"
+#include "AIChatModelLogic.h"
 #include "AIChatCommon.h"
 #include "AIChatPanel.h"
 #include "AIChatPanelCommon.h"
@@ -73,8 +74,7 @@ Str BgColorForProvider(AIChatProvider* p) {
 }
 
 void WebViewAppendText(MainWindow* win, Str text) {
-    TempStr js = fmt("appendText('%s')", AIChatJsEscapeTemp(text));
-    WebViewEval(win, js);
+    WebViewEval(win, AIChatFormatJsUpdateTemp(AIChatJsKind::Text, text));
 }
 
 void WebViewAddUser(MainWindow* win, Str text, Str imgData) {
@@ -88,8 +88,7 @@ void WebViewAddUser(MainWindow* win, Str text, Str imgData) {
 }
 
 void WebViewAddTool(MainWindow* win, Str text) {
-    TempStr js = fmt("addTool('%s')", AIChatJsEscapeTemp(text));
-    WebViewEval(win, js);
+    WebViewEval(win, AIChatFormatJsUpdateTemp(AIChatJsKind::Tool, text));
 }
 
 void WebViewAddError(MainWindow* win, Str text) {
@@ -97,12 +96,11 @@ void WebViewAddError(MainWindow* win, Str text) {
     if (p) {
         AIChatLog(p->logger, StrL("error"), text);
     }
-    TempStr js = fmt("addError('%s')", AIChatJsEscapeTemp(text));
-    WebViewEval(win, js);
+    WebViewEval(win, AIChatFormatJsUpdateTemp(AIChatJsKind::Error, text));
 }
 
 void WebViewFlushBlock(MainWindow* win) {
-    WebViewEval(win, StrL("flushBlock()"));
+    WebViewEval(win, AIChatFormatJsUpdateTemp(AIChatJsKind::Flush, {}));
 }
 
 void WebViewClearChat(MainWindow* win) {
@@ -139,8 +137,27 @@ void SetAIChatWorking(MainWindow* win, bool /*working*/) {
     UpdateAIChatPanelForCurrentTab(win);
 }
 
-// the tab an update belongs to; prefer tabs with a running process
-WindowTab* FindAIChatUpdateTab(MainWindow* win, int pid, Str sessionId) {
+// the tab an update belongs to; prefer hintTab / tabs with a running process
+WindowTab* FindAIChatUpdateTab(MainWindow* win, int pid, Str sessionId, WindowTab* hintTab) {
+    bool hintAlive = false;
+    if (hintTab) {
+        for (WindowTab* t : win->Tabs()) {
+            if (t == hintTab) {
+                hintAlive = true;
+                break;
+            }
+        }
+    }
+    if (hintAlive) {
+        AIChatTabState* st = GetTabState(hintTab, pid);
+        if (st && st->process) {
+            if ((sessionId && st->sessionId && str::Eq(st->sessionId, sessionId)) ||
+                (sessionId && str::Eq(sessionId, kAIChatPendingSessionId()) && len(st->sessionId) == 0) ||
+                len(st->sessionId) == 0) {
+                return hintTab;
+            }
+        }
+    }
     for (WindowTab* t : win->Tabs()) {
         AIChatTabState* st = GetTabState(t, pid);
         if (!st || !st->process) {
@@ -152,6 +169,9 @@ WindowTab* FindAIChatUpdateTab(MainWindow* win, int pid, Str sessionId) {
         if (sessionId && str::Eq(sessionId, kAIChatPendingSessionId()) && len(st->sessionId) == 0) {
             return t;
         }
+    }
+    if (hintAlive) {
+        return hintTab;
     }
     for (WindowTab* t : win->Tabs()) {
         AIChatTabState* st = GetTabState(t, pid);
@@ -249,8 +269,12 @@ void AutoSelectRecentSession(MainWindow* win) {
     AIChatProvider* provider = CurrentProvider(win);
     WindowTab* tab = win->CurrentTab();
     AIChatTabState* st = GetTabState(tab, win->aiChatProvider);
-    if (!provider || !st || len(tab->filePath) == 0 || st->sessionId) {
-        return; // already has a session or no file
+    if (!provider || !st || len(tab->filePath) == 0) {
+        return;
+    }
+    if (!AIChatShouldAutoSelectSession(tab, win->aiChatProvider, st->sessionId, st->process != nullptr,
+                                       len(st->chatLog))) {
+        return;
     }
 
     TempStr dir = path::GetDirTemp(tab->filePath);
@@ -286,6 +310,8 @@ struct AIChatUpdateData {
     // the window the update is for: orig finds it by frame, ng holds it
     HWND hwndFrame = nullptr;
     MainWindow* win = nullptr;
+    WindowTab* tab = nullptr;
+    u64 turnId = 0;
     int providerId = 0;
     Str text;
     Str sessionId; // to identify which tab this belongs to
@@ -300,8 +326,8 @@ static void FreeAIChatUpdateData(AIChatUpdateData* data) {
 
 // isActiveTab: the panel currently shows this provider and this tab, so the
 // WebView reflects the update; otherwise it's only logged / recorded
-static void ApplyAIChatUpdate(MainWindow* win, AIChatProvider* p, AIChatUpdateData* data, AIChatTabState* st,
-                              bool isActiveTab) {
+static void ApplyAIChatUpdate(MainWindow* win, AIChatProvider* p, WindowTab* tab, AIChatUpdateData* data,
+                              AIChatTabState* st, bool isActiveTab) {
     switch (data->updateType) {
         case AIChatUpdateType::Text:
             if (data->text) {
@@ -309,6 +335,8 @@ static void ApplyAIChatUpdate(MainWindow* win, AIChatProvider* p, AIChatUpdateDa
             }
             if (isActiveTab) {
                 WebViewAppendText(win, data->text);
+            } else if (st) {
+                AIChatRecordJsUpdate(st->chatLog, AIChatJsKind::Text, data->text);
             }
             break;
         case AIChatUpdateType::Tool:
@@ -317,18 +345,27 @@ static void ApplyAIChatUpdate(MainWindow* win, AIChatProvider* p, AIChatUpdateDa
             }
             if (isActiveTab) {
                 WebViewAddTool(win, data->text);
+            } else if (st) {
+                AIChatRecordJsUpdate(st->chatLog, AIChatJsKind::Tool, data->text);
             }
             break;
         case AIChatUpdateType::Error:
             if (isActiveTab) {
                 WebViewAddError(win, data->text);
-            } else if (data->text) {
-                AIChatLog(p->logger, StrL("error"), data->text);
+            } else {
+                if (data->text) {
+                    AIChatLog(p->logger, StrL("error"), data->text);
+                }
+                if (st) {
+                    AIChatRecordJsUpdate(st->chatLog, AIChatJsKind::Error, data->text);
+                }
             }
             break;
         case AIChatUpdateType::Flush:
             if (isActiveTab) {
                 WebViewFlushBlock(win);
+            } else if (st) {
+                AIChatRecordJsUpdate(st->chatLog, AIChatJsKind::Flush, {});
             }
             break;
         case AIChatUpdateType::SessionId:
@@ -340,7 +377,7 @@ static void ApplyAIChatUpdate(MainWindow* win, AIChatProvider* p, AIChatUpdateDa
             }
             break;
         case AIChatUpdateType::Finished:
-            OnAIChatFinished(win, p, st, isActiveTab);
+            OnAIChatFinished(win, p, tab, st, isActiveTab);
             break;
     }
 }
@@ -353,9 +390,13 @@ static void OnAIChatUpdate(AIChatUpdateData* data) {
         FreeAIChatUpdateData(data);
         return;
     }
-    WindowTab* tab = FindAIChatUpdateTab(win, pid, data->sessionId);
+    WindowTab* tab = FindAIChatUpdateTab(win, pid, data->sessionId, data->tab);
+    if (tab && AIChatShouldDiscardTurnUpdate(tab, pid, data->turnId)) {
+        FreeAIChatUpdateData(data);
+        return;
+    }
     bool isActiveTab = IsCurrentTab(win, tab) && win->aiChatProvider == pid;
-    ApplyAIChatUpdate(win, p, data, GetTabState(tab, pid), isActiveTab);
+    ApplyAIChatUpdate(win, p, tab, data, GetTabState(tab, pid), isActiveTab);
     FreeAIChatUpdateData(data);
     AIChatUpdateApplied(win);
 }
@@ -376,6 +417,8 @@ void AIChatPostUpdate(AIChatStreamCtx* ctx, AIChatUpdateType type, Str text) {
     auto* data = new AIChatUpdateData();
     data->hwndFrame = ctx->hwndFrame;
     data->win = ctx->win;
+    data->tab = ctx->tab;
+    data->turnId = ctx->turnId;
     data->providerId = ctx->providerId;
     data->sessionId = ctx->sessionId ? str::Dup(ctx->sessionId) : Str{};
     data->text = text ? str::Dup(text) : Str{};

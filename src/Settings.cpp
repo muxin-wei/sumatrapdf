@@ -329,7 +329,7 @@ static const StructInfo gCodexBuildInfo = {
     false};
 
 static const FieldInfo gAntiGravityFields[] = {
-    {offsetof(AntiGravity, model), SettingType::String, (intptr_t)"gemini-3.8-flash"},
+    {offsetof(AntiGravity, model), SettingType::String, (intptr_t)"gemini-3.8-flash-medium"},
     {offsetof(AntiGravity, models), SettingType::String, (intptr_t)""},
     {offsetof(AntiGravity, effort), SettingType::Int, 1},
     {offsetof(AntiGravity, autoApprove), SettingType::Bool, true},
@@ -341,7 +341,7 @@ static const StructInfo gAntiGravityInfo = {
     gAntiGravityFields,
     "Model\0Models\0Effort\0AutoApprove\0BgColor",
     "Antigravity model ID for --model (e.g. gemini-3.8-flash-medium)\0extra Antigravity model IDs for the dropdown, "
-    "comma-separated\0Antigravity effort level: 0=Low, 1=Medium, 2=High, 3=Max\0if true, pass "
+    "comma-separated\0Antigravity effort level: 0=Low, 1=Medium, 2=High, 3=XHigh, 4=Max\0if true, pass "
     "--dangerously-skip-permissions to Antigravity CLI so it can read the current file etc. in headless print mode "
     "(agy cannot prompt for permissions with -p)\0background color of the Antigravity chat panel",
     false};
@@ -399,15 +399,16 @@ static const FieldInfo gAnnotationsFields[] = {
     {offsetof(Annotations, defaultAuthor), SettingType::String, (intptr_t)""},
     {offsetof(Annotations, signatureImage), SettingType::String, 0},
     {offsetof(Annotations, popupFontSize), SettingType::Int, 0},
+    {offsetof(Annotations, popupOpacity), SettingType::Int, 100},
 };
 static const StructInfo gAnnotationsInfo = {
     sizeof(Annotations),
-    27,
+    28,
     gAnnotationsFields,
     "HighlightColor\0UnderlineColor\0SquigglyColor\0StrikeOutColor\0FreeTextColor\0FreeTextBackgroundColor\0FreeTextOpa"
     "city\0FreeTextSize\0FreeTextBorderWidth\0FreeTextAlignment\0PresetColors\0TextIconColor\0LineColor\0PolyLineColor"
     "\0SquareColor\0CircleColor\0PolygonColor\0InkColor\0InkColors\0InkBorderWidth\0StampColor\0CaretColor\0FileAttachm"
-    "entColor\0TextIconType\0DefaultAuthor\0SignatureImage\0PopupFontSize",
+    "entColor\0TextIconType\0DefaultAuthor\0SignatureImage\0PopupFontSize\0PopupOpacity",
     "color of newly created highlight annotations. Use an #aarrggbb value to set default opacity (00 = transparent, FF "
     "= opaque); #rrggbb is fully opaque\0color of newly created underline annotations. #aarrggbb sets default opacity "
     "the same way as HighlightColor\0color of newly created squiggly underline annotations. #aarrggbb sets default "
@@ -435,7 +436,8 @@ static const StructInfo gAnnotationsInfo = {
     "set, the Windows user name is used; set it to (none) to leave the author out entirely\0image (e.g. a transparent "
     ".png of your signature) that Sign With Image stamps on the page. If not set, or the file is missing, Sign With "
     "Image asks for an image\0font size of the card that shows an annotation's text when it is clicked, in pixels; 0 "
-    "uses UIFontSize. Not scaled by the display scaling",
+    "uses UIFontSize. Not scaled by the display scaling\0opacity of the text annotation editing and popup box in "
+    "percent (10-100); 100 is fully opaque",
     false};
 
 static const FieldInfo gExternalViewerFields[] = {

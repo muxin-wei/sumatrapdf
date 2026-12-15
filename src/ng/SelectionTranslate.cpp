@@ -129,12 +129,28 @@ static bool RunTranslation(AIChatBackend backend, Str srcLang, Str dstLang, Str 
 
     if (!AIChatWaitForProcess(launch.hProcess, 5 * 60 * 1000)) {
         AIChatTerminateProcess(launch.hProcess);
+        AIChatWaitForProcess(launch.hProcess, 1000);
         AIChatCloseProcess(&launch.hProcess, false);
+
+        if (backend == AIChatBackend::AntiGravity) {
+            TempStr cid = AIChatJsonStrTemp(ToStr(output), StrL("conversation_id"));
+            if (len(cid) > 0) {
+                AntiGravityDeleteSession(cid);
+            }
+        }
         msgOut = str::Dup(Tr("Translation timed out."));
         LogTranslation(backend, StrL("<<< error"), msgOut);
         return false;
     }
+    AIChatWaitForProcess(launch.hProcess, 1000);
     AIChatCloseProcess(&launch.hProcess, false);
+
+    if (backend == AIChatBackend::AntiGravity) {
+        TempStr cid = AIChatJsonStrTemp(ToStr(output), StrL("conversation_id"));
+        if (len(cid) > 0) {
+            AntiGravityDeleteSession(cid);
+        }
+    }
 
     LogTranslation(backend, StrL("<<< raw"), ToStr(output));
 

@@ -16,7 +16,11 @@
 
 #include "base/CmdLineArgs.h"
 #include "base/File.h"
+#include "base/JsonParser.h"
 #include "base/UITask.h"
+#if OS_WIN
+#include "base/Win.h"
+#endif
 
 #include "gui/Dpi.h"
 #include "gui/UIModels.h"
@@ -36,6 +40,7 @@
 #include "gui/BrowserView.h"
 #include "gui/DialogWidgets.h"
 
+#include "AIChatModelLogic.h"
 #include "AIChatCommon.h"
 #include "AIChatPanel.h"
 #include "AIChatPanelCommon.h"
@@ -46,22 +51,55 @@
 // the page has loaded by then
 constexpr int kAutoSelectDelayMs = 500;
 
-// marked.min.js, unpacked once (orig reads it out of IDR_EMBEDDED_PAK)
-static u8* gMarkedJs = nullptr;
-static int gMarkedJsLen = 0;
+// embedded assets, unpacked once and retained for GetDataForUrl (non-owning Str)
+struct CachedEmbeddedAsset {
+    Str name;
+    u8* data = nullptr;
+    int len = 0;
+};
 
-static void EnsureMarkedLoaded() {
-    if (gMarkedJs) {
-        return;
+static Mutex gAssetCacheMu;
+static Vec<CachedEmbeddedAsset> gAssetCache;
+
+static Str GetCachedEmbeddedResource(Str path) {
+    Str lookup = path;
+    if (lookup.len > 0 && lookup.s[0] == '/') {
+        lookup = Str(lookup.s + 1, lookup.len - 1);
     }
-    gMarkedJs = GetEmbeddedFileData(StrL("marked.min.js"), &gMarkedJsLen);
+    if (len(lookup) == 0) {
+        return {};
+    }
+    ScopedMutex lk(&gAssetCacheMu);
+    for (int i = 0; i < len(gAssetCache); i++) {
+        if (str::EqI(gAssetCache[i].name, lookup)) {
+            if (gAssetCache[i].data && gAssetCache[i].len > 0) {
+                return Str((char*)gAssetCache[i].data, gAssetCache[i].len);
+            }
+            return {};
+        }
+    }
+    int assetLen = 0;
+    u8* assetData = GetEmbeddedFileData(lookup, &assetLen);
+    if (!assetData) {
+        TempStr altPath = str::ReplaceTemp(lookup, StrL("/"), StrL("\\"));
+        assetData = GetEmbeddedFileData(altPath, &assetLen);
+    }
+    CachedEmbeddedAsset entry;
+    entry.name = str::Dup(lookup);
+    entry.data = assetData;
+    entry.len = assetLen;
+    VecAppend(gAssetCache, entry);
+    if (assetData && assetLen > 0) {
+        return Str((char*)assetData, assetLen);
+    }
+    return {};
 }
 
 // --- the panel --------------------------------------------------------------
 
 struct AIChatPanel;
 
-// serves the chat page and marked.min.js from the provider's virtual host
+// serves the chat page and embedded JS/CSS/font assets from the provider's virtual host
 struct AIChatResources : BrowserViewCallback {
     AIChatPanel* panel = nullptr;
 
@@ -70,6 +108,7 @@ struct AIChatResources : BrowserViewCallback {
     Str GetDataForUrl(Str url) override;
     void OnLButtonDown() override {}
     void DownloadData(Str, Str) override {}
+    void OnJsNotify(Str method, Str paramsJson) override;
 };
 
 struct AIChatPanel {
@@ -83,8 +122,10 @@ struct AIChatPanel {
     DialogSelect sessionSel;
     DialogSelect modelSel;
     DialogSelect optionSel;
+    int optionSelCount = 0;
     gp::InputState* input = nullptr;
     bool flagChecked = false;
+    bool wantFocusInput = false;
     // ms left of orig's kTimerAutoSelectSession; < 0 means not armed
     int autoSelectMs = -1;
     // the selects are polled once a frame (see DialogSelect::PollChanged)
@@ -114,13 +155,34 @@ Str AIChatResources::GetDataForUrl(Str url) {
     if (AIChatPathIs(url, StrL("index.html")) || len(url) == 0) {
         return panel->html;
     }
-    if (AIChatPathIs(url, StrL("marked.min.js"))) {
-        EnsureMarkedLoaded();
-        if (gMarkedJs && gMarkedJsLen > 0) {
-            return Str((char*)gMarkedJs, gMarkedJsLen);
+    return GetCachedEmbeddedResource(url);
+}
+
+void AIChatResources::OnJsNotify(Str method, Str paramsJson) {
+    if (!panel || !IsMainWindowValidAndNotClosing(panel->win)) {
+        return;
+    }
+    Str prompt{};
+    json::Reader r(paramsJson);
+    for (json::Value& v : r) {
+        int idx = json::PathSegIndex(v.path);
+        if (idx <= 0 && v.type == json::Type::String) {
+            prompt = v.value;
+            break;
         }
     }
-    return {};
+    if (len(prompt) == 0) {
+        return;
+    }
+    if (str::Eq(method, StrL("sendPrompt"))) {
+        SendAIChatTurn(panel->win, prompt);
+        return;
+    }
+    if (str::Eq(method, StrL("fillInput")) && panel->input) {
+        gp::InputSetValue(panel->input, ToGpui(prompt));
+        panel->wantFocusInput = true;
+        AppShellInvalidate(panel->win);
+    }
 }
 
 bool AIChatResources::OnBeforeNavigate(Str url, bool newWindow) {
@@ -201,7 +263,6 @@ static void EnsureWebViewReady(MainWindow* win) {
     if (!BrowserViewAvailable()) {
         return;
     }
-    EnsureMarkedLoaded();
     MakeChatPage(p, provider);
     p->res.panel = p;
     p->view = BrowserViewCreate(win, nullptr, &p->res, provider->virtualHost);
@@ -264,6 +325,7 @@ static void PopulateSessionCombo(MainWindow* win) {
 }
 
 static void OnSessionComboChange(MainWindow* win, int sel) {
+    AIChatPanel* p = PanelOf(win);
     AIChatProvider* provider = CurrentProvider(win);
     if (!provider) {
         return;
@@ -275,14 +337,31 @@ static void OnSessionComboChange(MainWindow* win, int sel) {
         return;
     }
 
+    if (p) {
+        p->autoSelectMs = -1;
+    }
+    AIChatBumpTurnId(tab, win->aiChatProvider);
+    if (st->process) {
+        AIChatCloseProcess(&st->process, true);
+        SetAIChatWorking(win, false);
+    }
+
     if (sel == 0) {
-        // "New Session" - clear current session
+        // "New Session" - clear current session and mark explicit new session
         AIChatLog(provider->logger, StrL("session"), StrL("new"));
         str::ReplaceWithCopy(&st->sessionId, Str{});
         st->chatLog.Reset();
+        AIChatClearTabChatLog(tab, win->aiChatProvider);
+        AIChatSetExplicitNewSession(tab, win->aiChatProvider, true);
         WebViewClearChat(win);
+        if (p) {
+            p->wantFocusInput = true;
+            AppShellInvalidate(win);
+        }
         return;
     }
+
+    AIChatSetExplicitNewSession(tab, win->aiChatProvider, false);
 
     // re-collect sessions to get the ID
     TempStr dir = path::GetDirTemp(tab->filePath);
@@ -304,6 +383,40 @@ static void OnSessionComboChange(MainWindow* win, int sel) {
 
 // --- Settings <-> UI ---
 
+static Str SelectedModelFromSelect(AIChatPanel* p, AIChatProvider* provider) {
+    StrVec models;
+    provider->BuildModelsList(models);
+    if (p && p->modelSel.sel >= 0 && p->modelSel.sel < len(models)) {
+        return str::DupTemp(models[p->modelSel.sel]);
+    }
+    return str::DupTemp(AIChatResolveModel(models, provider->GetModel(), provider->defaultModel));
+}
+
+static void RefreshOptionComboForModel(MainWindow* win, AIChatPanel* p, AIChatProvider* provider, Str model) {
+    if (!p || !provider) {
+        return;
+    }
+    gp::App* app = win->gpuiWin ? win->gpuiWin->app : nullptr;
+    int count = 0;
+    int defOpt = 0;
+    SeqStrings seq = provider->OptionItemsForModel(model, &count, &defOpt);
+    StrVec options;
+    for (int i = 0; i < count; i++) {
+        options.Append(SeqStrByIndex(seq, i));
+    }
+    int uiIdx = -1;
+    if (count > 0) {
+        int canonical = provider->NormalizeOptionForModel(model, provider->GetOption());
+        uiIdx = provider->CanonicalToOptionIndex(model, canonical);
+        if (uiIdx < 0) {
+            uiIdx = defOpt;
+        }
+    }
+    p->optionSelCount = count;
+    p->optionSel.SetItems(options, uiIdx);
+    p->optionSel.SetSel(app, uiIdx);
+}
+
 // Apply persisted settings to the UI controls
 static void ApplyAIChatSettingsToUI(MainWindow* win) {
     AIChatPanel* p = PanelOf(win);
@@ -324,16 +437,7 @@ static void ApplyAIChatSettingsToUI(MainWindow* win) {
     p->modelSel.SetItems(items, modelIdx);
     p->modelSel.SetSel(app, modelIdx);
 
-    StrVec options;
-    for (int i = 0; i < provider->optionCount; i++) {
-        options.Append(SeqStrByIndex(provider->optionItems, i));
-    }
-    int optionIdx = provider->GetOption();
-    if (optionIdx < 0 || optionIdx >= provider->optionCount) {
-        optionIdx = provider->optionDefault;
-    }
-    p->optionSel.SetItems(options, optionIdx);
-    p->optionSel.SetSel(app, optionIdx);
+    RefreshOptionComboForModel(win, p, provider, model);
 
     p->flagChecked = provider->GetFlag();
 }
@@ -345,14 +449,10 @@ static void SyncAIChatSettingsFromUI(MainWindow* win) {
     if (!p || !provider) {
         return;
     }
-    StrVec models;
-    provider->BuildModelsList(models);
-    int sel = p->modelSel.sel;
-    if (sel >= 0 && sel < len(models)) {
-        provider->SetModel(models[sel]);
-    }
-    if (p->optionSel.sel >= 0) {
-        provider->SetOption(p->optionSel.sel);
+    Str model = SelectedModelFromSelect(p, provider);
+    provider->SetModel(model);
+    if (p->optionSelCount > 1 && p->optionSel.sel >= 0) {
+        provider->SetOption(provider->OptionIndexToCanonical(model, p->optionSel.sel));
     }
     provider->SetFlag(p->flagChecked);
     AIChatUpdateSidebarDx(win, win->aiChatDx, false);
@@ -372,17 +472,24 @@ void UpdateAIChatPanelForCurrentTab(MainWindow* win) {
 
 // --- Stream updates (posted from the reader thread) ---
 
-void OnAIChatFinished(MainWindow* win, AIChatProvider* p, AIChatTabState* st, bool isActiveTab) {
+void OnAIChatFinished(MainWindow* win, AIChatProvider* p, WindowTab* tab, AIChatTabState* st, bool isActiveTab) {
     if (st && st->process) {
-        if (AIChatWaitForProcess(st->process, 0)) {
+        if (AIChatWaitForProcess(st->process, 1000)) {
             AIChatLog(p->logger, StrL("exit"), StrL("(process ended)"));
         }
         AIChatCloseProcess(&st->process, p->terminateOnFinish);
+    }
+    if (p && p->backend == AIChatBackend::AntiGravity && st && len(st->sessionId) > 0) {
+        AntiGravitySilenceSession(st->sessionId);
     }
     if (isActiveTab) {
         WebViewFlushBlock(win);
         SetAIChatWorking(win, false);
         PopulateSessionCombo(win);
+    }
+    if (tab) {
+        int pid = p ? (int)p->backend : (win ? win->aiChatProvider : -1);
+        AIChatSaveTabChatLog(tab, pid);
     }
 }
 
@@ -448,6 +555,10 @@ static void AIChatReadThread(AIChatReadThreadCtx* ctx) {
     AIChatLog(p->logger, StrL("eof"), StrL("(stdout closed)"));
 
     AIChatCloseReadPipe(ctx->hReadPipe);
+    if (ctx->stream.providerId == (int)AIChatBackend::AntiGravity && len(ctx->stream.sessionId) > 0) {
+        SleepInMs(100);
+        AntiGravitySilenceSession(ctx->stream.sessionId);
+    }
     AIChatPostUpdate(&ctx->stream, AIChatUpdateType::Finished, {});
     str::Free(ctx->stream.sessionId);
     delete ctx;
@@ -474,10 +585,7 @@ bool RunAIChatSync(AIChatBackend backend, Str filePath, Str message, Str& outTex
     StrVec models;
     p->BuildModelsList(models);
     Str model = AIChatResolveModel(models, p->GetModel(), p->defaultModel);
-    int optionIdx = p->GetOption();
-    if (optionIdx < 0 || optionIdx >= p->optionCount) {
-        optionIdx = p->optionDefault;
-    }
+    int optionIdx = p->NormalizeOptionForModel(model, p->GetOption());
     TempStr sessionId = p->generatesSessionId ? AIChatGenerateSessionIdTemp() : Str{};
     TempStr dir = len(filePath) > 0 ? path::GetDirTemp(filePath) : str::DupTemp(StrL("."));
     if (len(dir) == 0) {
@@ -538,6 +646,9 @@ bool RunAIChatSync(AIChatBackend backend, Str filePath, Str message, Str& outTex
         p->ParseStreamLine(l, &ctx);
     }
     gAIChatCapture = nullptr;
+    if (backend == AIChatBackend::AntiGravity && len(ctx.sessionId) > 0) {
+        AntiGravitySilenceSession(ctx.sessionId);
+    }
     str::Free(ctx.sessionId);
 
     Str err = ToStr(sink.err);
@@ -557,33 +668,29 @@ bool RunAIChatSync(AIChatBackend backend, Str filePath, Str message, Str& outTex
 
 // --- Sending a message ---
 
-static void SendAIChatMessage(MainWindow* win) {
+void SendAIChatTurn(MainWindow* win, Str prompt, Str imgData, Str cropFilePath) {
     AIChatPanel* p = PanelOf(win);
     AIChatProvider* provider = CurrentProvider(win);
-    if (!p || !provider || !p->input) {
+    if (!p || !provider) {
         return;
     }
     if (!IsAIChatSupportedForTab(win->CurrentTab())) {
         return;
     }
-    TempStr input = str::DupTemp(FromGpui(gp::InputValue(p->input)));
-    str::TrimWSInPlace(input, str::TrimOpt::Both);
-    if (len(input) == 0) {
-        return;
-    }
-
     WindowTab* tab = win->CurrentTab();
     AIChatTabState* st = GetTabState(tab, win->aiChatProvider);
     if (!tab || len(tab->filePath) == 0 || !st) {
         return;
     }
-    if (st->process) {
+    if (st->process || len(prompt) == 0) {
         return; // this tab already has a running request
     }
-    gp::InputSetValue(p->input, GStrL(""));
 
-    WebViewAddUser(win, input);
-    SetAIChatWorking(win, true);
+    p->autoSelectMs = -1;
+    AIChatSetExplicitNewSession(tab, win->aiChatProvider, false);
+    u64 turnId = AIChatBumpTurnId(tab, win->aiChatProvider);
+
+    WebViewAddUser(win, prompt, imgData);
 
     bool isNewSession = len(st->sessionId) == 0;
     if (isNewSession && provider->generatesSessionId) {
@@ -592,6 +699,12 @@ static void SendAIChatMessage(MainWindow* win) {
 
     Str filePath = tab->filePath;
     TempStr dir = path::GetDirTemp(filePath);
+    TempStr cwd = dir;
+#if OS_WIN
+    if (provider->backend == AIChatBackend::AntiGravity) {
+        cwd = GetTempDirTemp();
+    }
+#endif
 
     // sync and save settings from UI
     SyncAIChatSettingsFromUI(win);
@@ -599,10 +712,7 @@ static void SendAIChatMessage(MainWindow* win) {
     StrVec models;
     provider->BuildModelsList(models);
     Str model = AIChatResolveModel(models, provider->GetModel(), provider->defaultModel);
-    int optionIdx = provider->GetOption();
-    if (optionIdx < 0 || optionIdx >= provider->optionCount) {
-        optionIdx = provider->optionDefault;
-    }
+    int optionIdx = provider->NormalizeOptionForModel(model, provider->GetOption());
 
     TempStr exePath = provider->FindExecutableTemp();
     if (len(exePath) == 0) {
@@ -612,11 +722,11 @@ static void SendAIChatMessage(MainWindow* win) {
         return;
     }
 
-    AIChatLog(provider->logger, StrL(">>> user"), input);
+    AIChatLog(provider->logger, StrL(">>> user"), prompt);
     AIChatLog(provider->logger, StrL(">>> session"),
               fmt("%s (%s)", st->sessionId ? st->sessionId : kAIChatPendingSessionId(),
                   Str(isNewSession ? "new" : "resume")));
-    AIChatLog(provider->logger, StrL(">>> cwd"), dir);
+    AIChatLog(provider->logger, StrL(">>> cwd"), cwd);
 
     AIChatCmdArgs args;
     args.exePath = exePath;
@@ -624,9 +734,12 @@ static void SendAIChatMessage(MainWindow* win) {
     args.sessionId = st->sessionId;
     args.filePath = filePath;
     args.dir = dir;
-    // Raw user text; providers quote with QuoteCmdLineArgTemp when building the
-    // command line (naive " -> \" is not enough on Windows).
-    args.escapedInput = input;
+    if (len(cropFilePath) > 0) {
+        args.escapedInput =
+            fmt("Note: The selected formula/diagram crop image has been saved to: %s\n\n%s", cropFilePath, prompt);
+    } else {
+        args.escapedInput = prompt;
+    }
     args.option = optionIdx;
     args.flag = provider->GetFlag();
     args.isNewSession = isNewSession;
@@ -635,7 +748,7 @@ static void SendAIChatMessage(MainWindow* win) {
     AIChatLog(provider->logger, StrL(">>> cmd"), cmdLine);
 
     AIChatProcessLaunchResult launch;
-    if (!AIChatLaunchProcessWithStdoutPipe(cmdLine, dir, &launch)) {
+    if (!AIChatLaunchProcessWithStdoutPipe(cmdLine, cwd, &launch)) {
         AIChatLog(provider->logger, StrL("error"), fmt("Failed to launch %s process", provider->exeName));
         WebViewAddError(win, fmt("Failed to launch %s. Is it installed and in PATH?", provider->exeName));
         SetAIChatWorking(win, false);
@@ -643,14 +756,37 @@ static void SendAIChatMessage(MainWindow* win) {
     }
 
     st->process = launch.hProcess;
+    SetAIChatWorking(win, true);
     AIChatLog(provider->logger, StrL(">>> start"), fmt("pid %d", (int)launch.processId));
 
     auto* ctx = new AIChatReadThreadCtx();
     ctx->hReadPipe = launch.hReadPipe;
     ctx->stream.win = win;
+    ctx->stream.tab = tab;
+    ctx->stream.turnId = turnId;
     ctx->stream.providerId = win->aiChatProvider;
     ctx->stream.sessionId = str::Dup(st->sessionId ? st->sessionId : kAIChatPendingSessionId());
     RunAsync(MkFunc0(AIChatReadThread, ctx), StrL("AIChatReadThread"));
+}
+
+static void SendAIChatMessage(MainWindow* win) {
+    AIChatPanel* p = PanelOf(win);
+    AIChatProvider* provider = CurrentProvider(win);
+    if (!p || !provider || !p->input) {
+        return;
+    }
+    WindowTab* tab = win->CurrentTab();
+    AIChatTabState* st = GetTabState(tab, win->aiChatProvider);
+    if (!IsAIChatSupportedForTab(tab) || !tab || len(tab->filePath) == 0 || !st || st->process) {
+        return;
+    }
+    TempStr input = str::DupTemp(FromGpui(gp::InputValue(p->input)));
+    str::TrimWSInPlace(input, str::TrimOpt::Both);
+    if (len(input) == 0) {
+        return;
+    }
+    gp::InputSetValue(p->input, GStrL(""));
+    SendAIChatTurn(win, input);
 }
 
 // --- Provider switching ---
@@ -822,11 +958,16 @@ void OnAIChatTabChanged(MainWindow* win) {
     // if tab has in-memory chat log, replay it (fast, includes current session)
     if (len(st->chatLog) > 0) {
         ReplayChatLog(win, st);
-    } else if (tab->filePath && st->sessionId) {
-        // fallback: load from disk
-        AIChatProvider* provider = CurrentProvider(win);
-        TempStr dir = path::GetDirTemp(tab->filePath);
-        provider->LoadSessionHistory(win, st->sessionId, dir);
+    } else if (!AIChatIsExplicitNewSession(tab, win->aiChatProvider)) {
+        AIChatLoadTabChatLog(tab, win->aiChatProvider);
+        if (len(st->chatLog) > 0) {
+            ReplayChatLog(win, st);
+        } else if (tab->filePath && st->sessionId) {
+            // fallback: load from disk
+            AIChatProvider* provider = CurrentProvider(win);
+            TempStr dir = path::GetDirTemp(tab->filePath);
+            provider->LoadSessionHistory(win, st->sessionId, dir);
+        }
     }
 }
 
@@ -852,6 +993,7 @@ struct AIChatView {
 
     static void OnClose(AIChatView* self, gp::Ctx* cx, const gp::ClickEvent*);
     static void OnInput(AIChatView* self, gp::Ctx* cx, const gp::InputEvent* ev);
+    static void OnSend(AIChatView* self, gp::Ctx* cx, const gp::ClickEvent*);
     static void OnStop(AIChatView* self, gp::Ctx* cx, const gp::ClickEvent*);
     static void OnFlag(AIChatView* self, gp::Ctx* cx, const gp::ClickEvent*);
     static void OnSplitterDrag(AIChatView* self, gp::Ctx* cx, const gp::DragMoveEvent* ev);
@@ -866,9 +1008,14 @@ void AIChatView::OnClose(AIChatView* self, gp::Ctx* cx, const gp::ClickEvent*) {
 }
 
 void AIChatView::OnInput(AIChatView* self, gp::Ctx* cx, const gp::InputEvent* ev) {
-    if (ev->kind != gp::InputEventKind::PressEnter) {
+    if (ev->kind != gp::InputEventKind::PressEnter || ev->shift) {
         return;
     }
+    SendAIChatMessage(self->win);
+    gp::Notify(cx);
+}
+
+void AIChatView::OnSend(AIChatView* self, gp::Ctx* cx, const gp::ClickEvent*) {
     SendAIChatMessage(self->win);
     gp::Notify(cx);
 }
@@ -972,12 +1119,23 @@ gp::El* AIChatPanelBuild(MainWindow* win, gp::Ctx* cx) {
         p->initialized = true;
         ApplyAIChatSettingsToUI(win);
     }
+    if (p->wantFocusInput && p->input) {
+        p->wantFocusInput = false;
+        gp::InputFocus(p->input, cx->app, cx->win);
+    }
     // the drop-downs report a change through an entity subscription; polling
     // them here is what the port's dialogs do too
     if (p->sessionSel.PollChanged(cx->app)) {
         OnSessionComboChange(win, p->sessionSel.sel);
     }
-    if (p->modelSel.PollChanged(cx->app) || p->optionSel.PollChanged(cx->app)) {
+    if (p->modelSel.PollChanged(cx->app)) {
+        Str model = SelectedModelFromSelect(p, provider);
+        provider->SetModel(model);
+        RefreshOptionComboForModel(win, p, provider, model);
+        ScheduleSaveSettings();
+        AppShellInvalidate(win);
+    }
+    if (p->optionSel.PollChanged(cx->app)) {
         SyncAIChatSettingsFromUI(win);
     }
 
@@ -1034,10 +1192,15 @@ gp::El* AIChatPanelBuild(MainWindow* win, gp::Ctx* cx) {
                            ->WithSize(gp::UiSize::Small)
                            ->OnClick(gp::ListenTo(gAIChatView, &AIChatView::OnStop))
                            ->IntoEl());
+    } else {
+        buttons->Child(gpc::Button::New(cx, GStrL("aichat-send"))
+                           ->Label(ToGpui(Tr("Send")))
+                           ->Disabled(!enableInput)
+                           ->WithSize(gp::UiSize::Small)
+                           ->OnClick(gp::ListenTo(gAIChatView, &AIChatView::OnSend))
+                           ->IntoEl());
     }
-    if (working) {
-        inputRow->Child(buttons);
-    }
+    inputRow->Child(buttons);
     col->Child(inputRow);
 
     // the options row: model, effort / sandbox, the provider's flag
@@ -1045,7 +1208,7 @@ gp::El* AIChatPanelBuild(MainWindow* win, gp::Ctx* cx) {
     optionsRow->Child(
         gp::Div(cx->a)->Flex1()->MinW(0)->Child(p->modelSel.Build(cx, StrL("aichat-model"), gp::kFill, !enableInput)));
     optionsRow->Child(gp::Div(cx->a)->Flex1()->MinW(0)->Child(
-        p->optionSel.Build(cx, StrL("aichat-option"), gp::kFill, !enableInput)));
+        p->optionSel.Build(cx, StrL("aichat-option"), gp::kFill, !enableInput || p->optionSelCount <= 1)));
     col->Child(optionsRow);
     col->Child(gpc::Checkbox::New(cx, GStrL("aichat-flag"))
                    ->Label(ToGpui(provider->checkboxLabel))

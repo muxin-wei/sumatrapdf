@@ -27,13 +27,17 @@
 #include "AppSettings.h"
 #include "Flags.h"
 #include "Commands.h"
+#include "DisplayMode.h"
 #include "Annotation.h"
+#include "WindowTab.h"
+#include "AnnotEditToolbar.h"
 #include "CommandAvailability.h"
 #include "CommandPalette.h"
 #include "CommandPaletteCommon.h"
 #include "SvgIcons.h"
 #include "AppUnitTests.h"
 #include "PDFScript.h"
+#include "AIChatModelLogic.h"
 
 // must be last to over-write assert()
 #include "base/tests/UtAssert.h"
@@ -305,7 +309,324 @@ static void PDFScriptArgHintTest() {
     utassert(str::EndsWith(values[0], StrL("a-[page].png")));
 }
 
+static void AIChatModelEffort_UnitTests() {
+    AntiGravityResetDiscoveredEfforts();
+
+    // Built-in rules before `agy models` runs
+    {
+        Str outModel, outEffort;
+        AntiGravityResolveCmdModelAndEffort(StrL("gemini-4-neon"), StrL("max"), outModel, outEffort);
+        utassert(str::Eq(outModel, StrL("gemini-4-neon")));
+        utassert(str::Eq(outEffort, StrL("xhigh")));
+
+        AntiGravityResolveCmdModelAndEffort(StrL("gemini-4-carbon"), StrL("xhigh"), outModel, outEffort);
+        utassert(str::Eq(outModel, StrL("gemini-4-carbon")));
+        utassert(str::Eq(outEffort, StrL("high")));
+
+        AntiGravityResolveCmdModelAndEffort(StrL("gemini-pro-orchestrator"), StrL("high"), outModel, outEffort);
+        utassert(str::Eq(outModel, StrL("gemini-pro-orchestrator")));
+        utassert(len(outEffort) == 0);
+    }
+
+    // Real `agy models` output deduplication and per-model effort discovery
+    Str sampleOutput = StrL(
+        "Fetching available models...\n"
+        "gemini-4-neon-high\tGemini 4 Neon (High)\n"
+        "gemini-4-neon-xhigh\tGemini 4 Neon (XHigh)\n"
+        "gemini-4-neon-medium\tGemini 4 Neon (Medium)\n"
+        "gemini-4-neon-low\tGemini 4 Neon (Low)\n"
+        "gemini-4-carbon-medium\tGemini 4 Carbon (Medium)\n"
+        "gemini-4-carbon-high\tGemini 4 Carbon (High)\n"
+        "gemini-4-carbon-low\tGemini 4 Carbon (Low)\n"
+        "gemini-4-hydrogen-high\tGemini 4 Hydrogen (High)\n"
+        "gemini-4-hydrogen-xhigh\tGemini 4 Hydrogen (XHigh)\n"
+        "gemini-4-hydrogen-medium\tGemini 4 Hydrogen (Medium)\n"
+        "gemini-4-hydrogen-low\tGemini 4 Hydrogen (Low)\n"
+        "gemini-pro-orchestrator-neon\tOrchestrator (Neon)\n"
+        "gemini-pro-orchestrator\tOrchestrator (Carbon)\n"
+        "gemini-pro-orchestrator-argon\tOrchestrator (Argon)\n"
+        "claude-opus-5-5-low\tClaude Opus 5.5 (Low)\n"
+        "claude-opus-5-5-medium\tClaude Opus 5.5 (Medium)\n"
+        "claude-opus-5-5-high\tClaude Opus 5.5 (High)\n"
+        "claude-sonnet-5-5-low\tClaude Sonnet 5.5 (Low)\n"
+        "claude-sonnet-5-5-medium\tClaude Sonnet 5.5 (Medium)\n"
+        "claude-sonnet-5-5-high\tClaude Sonnet 5.5 (High)\n");
+    StrVec models;
+    utassert(AntiGravityParseModelsOutput(sampleOutput, models));
+    utassert(len(models) == 8);
+    utassert(str::Eq(models[0], StrL("gemini-4-neon")));
+    utassert(str::Eq(models[1], StrL("gemini-4-carbon")));
+    utassert(str::Eq(models[2], StrL("gemini-4-hydrogen")));
+    utassert(str::Eq(models[3], StrL("gemini-pro-orchestrator-neon")));
+    utassert(str::Eq(models[4], StrL("gemini-pro-orchestrator")));
+    utassert(str::Eq(models[5], StrL("gemini-pro-orchestrator-argon")));
+    utassert(str::Eq(models[6], StrL("claude-opus-5-5")));
+    utassert(str::Eq(models[7], StrL("claude-sonnet-5-5")));
+    for (int i = 0; i < len(models); i++) {
+        utassert(!str::EndsWithI(models[i], StrL("-xhigh")));
+    }
+
+    // Suffixed model names must not emit conflicting --effort
+    {
+        Str outModel, outEffort;
+        AntiGravityResolveCmdModelAndEffort(StrL("Gemini-4-neon-xhigh"), StrL("high"), outModel, outEffort);
+        utassert(str::Eq(outModel, StrL("gemini-4-neon")));
+        utassert(str::Eq(outEffort, StrL("xhigh")));
+
+        AntiGravityResolveCmdModelAndEffort(StrL("Gemini-4-hydrogen-xhigh"), StrL("max"), outModel, outEffort);
+        utassert(str::Eq(outModel, StrL("gemini-4-hydrogen")));
+        utassert(str::Eq(outEffort, StrL("xhigh")));
+
+        AntiGravityResolveCmdModelAndEffort(StrL("claude-opus-4-6-thinking"), StrL("high"), outModel, outEffort);
+        utassert(str::Eq(outModel, StrL("claude-opus-4-6-thinking")));
+        utassert(len(outEffort) == 0);
+
+        AntiGravityResolveCmdModelAndEffort(StrL("gemini-4-neon-none"), StrL("high"), outModel, outEffort);
+        utassert(str::Eq(outModel, StrL("gemini-4-neon")));
+        utassert(len(outEffort) == 0);
+
+        AntiGravityResolveCmdModelAndEffort(StrL("Gemini-4-carbon-xhigh"), StrL("low"), outModel, outEffort);
+        utassert(str::Eq(outModel, StrL("gemini-4-carbon")));
+        utassert(str::Eq(outEffort, StrL("high")));
+    }
+
+    // Restricted effort models clamp downward and never emit unsupported "max"
+    {
+        Str outModel, outEffort;
+        AntiGravityResolveCmdModelAndEffort(StrL("gemini-4-neon"), StrL("max"), outModel, outEffort);
+        utassert(str::Eq(outModel, StrL("gemini-4-neon")));
+        utassert(str::Eq(outEffort, StrL("xhigh")));
+
+        AntiGravityResolveCmdModelAndEffort(StrL("gemini-4-carbon"), StrL("xhigh"), outModel, outEffort);
+        utassert(str::Eq(outModel, StrL("gemini-4-carbon")));
+        utassert(str::Eq(outEffort, StrL("high")));
+
+        AntiGravityResolveCmdModelAndEffort(StrL("claude-opus-5-5"), StrL("max"), outModel, outEffort);
+        utassert(str::Eq(outModel, StrL("claude-opus-5-5")));
+        utassert(str::Eq(outEffort, StrL("high")));
+
+        AntiGravityResolveCmdModelAndEffort(StrL("claude-sonnet-5-5"), StrL("xhigh"), outModel, outEffort);
+        utassert(str::Eq(outModel, StrL("claude-sonnet-5-5")));
+        utassert(str::Eq(outEffort, StrL("high")));
+
+        AntiGravityResolveCmdModelAndEffort(StrL("gemini-pro-orchestrator-neon"), StrL("low"), outModel, outEffort);
+        utassert(str::Eq(outModel, StrL("gemini-pro-orchestrator-neon")));
+        utassert(len(outEffort) == 0);
+
+        AntiGravityResolveCmdModelAndEffort(StrL("gemini-pro-orchestrator-argon"), StrL("max"), outModel, outEffort);
+        utassert(str::Eq(outModel, StrL("gemini-pro-orchestrator-argon")));
+        utassert(len(outEffort) == 0);
+    }
+
+    // UI option list & legacy canonical index (effort=3 -> XHigh on neon, High on carbon)
+    {
+        int count = 0, defIdx = -1;
+        SeqStrings items = AntiGravityOptionItemsForModel(StrL("gemini-4-neon"), &count, &defIdx);
+        utassert(count == 4 && defIdx == 1);
+        utassert(str::Eq(SeqStrByIndex(items, 3), StrL("XHigh")));
+        utassert(AntiGravityNormalizeOptionForModel(StrL("gemini-4-neon"), (int)AntiGravityEffort::Max) ==
+                 (int)AntiGravityEffort::XHigh);
+        utassert(AntiGravityNormalizeOptionForModel(StrL("gemini-4-neon"), 3) == (int)AntiGravityEffort::XHigh);
+
+        items = AntiGravityOptionItemsForModel(StrL("gemini-4-carbon"), &count, &defIdx);
+        utassert(count == 3 && defIdx == 1);
+        utassert(str::Eq(SeqStrByIndex(items, 2), StrL("High")));
+        utassert(AntiGravityNormalizeOptionForModel(StrL("gemini-4-carbon"), 3) == (int)AntiGravityEffort::High);
+        utassert(AntiGravityNormalizeOptionForModel(StrL("gemini-4-carbon"), (int)AntiGravityEffort::Max) ==
+                 (int)AntiGravityEffort::High);
+
+        AntiGravityOptionItemsForModel(StrL("gemini-pro-orchestrator"), &count, &defIdx);
+        utassert(count == 0);
+        utassert(AntiGravityNormalizeOptionForModel(StrL("gemini-pro-orchestrator"), 2) == -1);
+
+        items = AntiGravityOptionItemsForModel(StrL("Gemini-4-neon-xhigh"), &count, &defIdx);
+        utassert(count == 1 && defIdx == 0);
+        utassert(str::Eq(SeqStrByIndex(items, 0), StrL("XHigh")));
+    }
+
+    // Translate command lines
+    {
+        TempStr cmd =
+            AntiGravityBuildTranslateCmdLineTemp(StrL("agy.exe"), StrL("gemini-pro-orchestrator-neon"), StrL("hello"));
+        utassert(!str::Contains(cmd, StrL("--effort")));
+
+        cmd = AntiGravityBuildTranslateCmdLineTemp(StrL("agy.exe"), StrL("Gemini-4-neon-xhigh"), StrL("hello"));
+        utassert(str::Contains(cmd, StrL("--model \"gemini-4-neon\"")));
+        utassert(str::Contains(cmd, StrL("--effort xhigh")));
+
+        cmd = AntiGravityBuildTranslateCmdLineTemp(StrL("agy.exe"), StrL("gemini-3.8-flash-medium"), StrL("hello"));
+        utassert(str::Contains(cmd, StrL("--model \"gemini-3.8-flash\"")));
+        utassert(!str::Contains(cmd, StrL("--effort")));
+    }
+
+    // Unsuffixed `agy models` entry must not shadow built-in effort rules,
+    // and unknown/custom suffixed models preserve their full name without --effort.
+    {
+        AntiGravityResetDiscoveredEfforts();
+        StrVec unsuffixedModels;
+        utassert(AntiGravityParseModelsOutput(StrL("gemini-4-neon\tGemini 4 Neon\n"), unsuffixedModels));
+        u32 mask = AntiGravitySupportedEffortMask(StrL("gemini-4-neon"));
+        utassert(mask == (kEffortLow | kEffortMedium | kEffortHigh | kEffortXHigh));
+
+        Str outModel, outEffort;
+        AntiGravityResolveCmdModelAndEffort(StrL("gpt-oss-120b-high"), StrL("high"), outModel, outEffort);
+        utassert(str::Eq(outModel, StrL("gpt-oss-120b-high")));
+        utassert(len(outEffort) == 0);
+    }
+
+    AntiGravityResetDiscoveredEfforts();
+}
+
+static void AIChatSessionAndAntiGravity_UnitTests() {
+    // F2: Antigravity binds active paper directory (--add-dir) and file path
+    {
+        TempStr cmd = AntiGravityBuildCmdLineTemp(StrL("agy.exe"), StrL("gemini-4-neon"), StrL("max"), Str{},
+                                                  StrL("C:\\Papers\\D'Agostino 等 - 2026.pdf"), StrL("C:\\Temp"),
+                                                  StrL("总结全文"), false);
+        utassert(str::Contains(cmd, StrL("--project sumatrapdf")));
+        utassert(str::Contains(cmd, StrL("--add-dir")));
+        utassert(str::Contains(cmd, StrL("C:\\Papers")));
+        utassert(str::Contains(cmd, StrL("C:\\Papers\\D'Agostino 等 - 2026.pdf")));
+        utassert(str::Contains(cmd, StrL("--effort xhigh")));
+        utassert(!str::Contains(cmd, StrL("--effort max")));
+        int pFlag = str::IndexOf(cmd, StrL(" -p "));
+        int addDirFlag = str::IndexOf(cmd, StrL("--add-dir"));
+        utassert(addDirFlag > 0 && pFlag > addDirFlag);
+
+        TempStr orchCmd = AntiGravityBuildCmdLineTemp(StrL("agy.exe"), StrL("gemini-pro-orchestrator"), StrL("high"),
+                                                      Str{}, StrL("C:\\Papers\\test.pdf"), Str{}, StrL("hi"), false);
+        utassert(!str::Contains(orchCmd, StrL("--effort")));
+    }
+
+    // F1: Explicit + New Session blocks auto-select even when sessionId is empty,
+    // and stale turn updates are discarded
+    {
+        const void* tab1 = (const void*)0x1001;
+        AIChatClearTabTracking(tab1);
+        AIChatSetExplicitNewSession(tab1, 3, true);
+        utassert(AIChatIsExplicitNewSession(tab1, 3));
+        utassert(!AIChatIsExplicitNewSession(tab1, 0));
+        utassert(!AIChatShouldAutoSelectSession(tab1, 3, Str{}, false, 0));
+        utassert(AIChatShouldAutoSelectSession(tab1, 0, Str{}, false, 0));
+
+        u64 t1 = AIChatBumpTurnId(tab1, 3);
+        utassert(!AIChatShouldDiscardTurnUpdate(tab1, 3, t1));
+        u64 t2 = AIChatBumpTurnId(tab1, 3);
+        utassert(AIChatShouldDiscardTurnUpdate(tab1, 3, t1));
+        utassert(!AIChatShouldDiscardTurnUpdate(tab1, 3, t2));
+
+        AIChatSetExplicitNewSession(tab1, 3, false);
+        utassert(AIChatShouldAutoSelectSession(tab1, 3, Str{}, false, 0));
+        utassert(!AIChatShouldAutoSelectSession(tab1, 3, Str{}, true, 0));
+        utassert(!AIChatShouldAutoSelectSession(tab1, 3, Str{}, false, 16));
+        AIChatClearTabTracking(tab1);
+    }
+
+    // F1: JS escaping and CLI stream error surfacing
+    {
+        TempStr esc = AIChatJsEscapeTemp(StrL("a'b\\c</script>\n\r\t\x07\xE2\x80\xA8\xE2\x80\xA9"));
+        utassert(str::Contains(esc, StrL("\\'")));
+        utassert(str::Contains(esc, StrL("\\\\")));
+        utassert(str::Contains(esc, StrL("\\x3c/script>")));
+        utassert(str::Contains(esc, StrL("\\x07")));
+        utassert(str::Contains(esc, StrL("\\u2028")));
+        utassert(str::Contains(esc, StrL("\\u2029")));
+
+        AIChatParsedLine parsed;
+        AntiGravityParseStreamLine(StrL("invalid model selection (--model \"gemini-4-neon\" --effort \"max\")"),
+                                   parsed);
+        utassert(str::Contains(parsed.error, StrL("invalid model selection")));
+
+        AntiGravityParseStreamLine(StrL("{\"event\":\"result\",\"status\":\"ERROR\",\"error\":\"bad effort\"}"),
+                                   parsed);
+        utassert(str::Eq(parsed.error, StrL("bad effort")));
+        utassert(parsed.flush && parsed.finish);
+
+        AntiGravityParseStreamLine(StrL("{\"event\":\"init\",\"conversation_id\":\"conv-42\"}"), parsed);
+        utassert(str::Eq(parsed.sessionId, StrL("conv-42")));
+
+        ClaudeCodeParseStreamLine(StrL("Error: authentication failed"), parsed);
+        utassert(str::Eq(parsed.error, StrL("Error: authentication failed")));
+
+        ClaudeCodeParseStreamLine(
+            StrL("{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":true,\"result\":\"rate limited\"}"),
+            parsed);
+        utassert(str::Eq(parsed.error, StrL("rate limited")));
+        utassert(parsed.flush && parsed.finish);
+
+        // Background-tab chatLog recording matches active-tab JS formatting
+        str::Builder bgLog;
+        AIChatRecordJsUpdate(bgLog, AIChatJsKind::Text, StrL("hello 'world'</script>"));
+        AIChatRecordJsUpdate(bgLog, AIChatJsKind::Tool, StrL("Tool: read"));
+        AIChatRecordJsUpdate(bgLog, AIChatJsKind::Error, StrL("err"));
+        AIChatRecordJsUpdate(bgLog, AIChatJsKind::Flush, {});
+        Str recorded = ToStr(bgLog);
+        utassert(str::Contains(recorded, StrL("appendText('hello \\'world\\'\\x3c/script>')\n")));
+        utassert(str::Contains(recorded, StrL("addTool('Tool: read')\n")));
+        utassert(str::Contains(recorded, StrL("addError('err')\n")));
+        utassert(str::Contains(recorded, StrL("flushBlock()\n")));
+    }
+}
+
+static void AnnotationMultiSelect_UnitTests() {
+    Annotation a;
+    Annotation b;
+    Annotation c;
+
+    // Pure selection list invariants
+    {
+        Vec<Annotation*> sel;
+        Annotation* anchor = nullptr;
+        utassert(!AnnotationSelectionContains(sel, &a));
+        utassert(AnnotationSelectionAdd(sel, anchor, &a));
+        utassert(AnnotationSelectionAdd(sel, anchor, &b));
+        utassert(!AnnotationSelectionAdd(sel, anchor, &b));
+        utassert(len(sel) == 2 && anchor == &b);
+        AnnotationSelectionToggle(sel, anchor, &b);
+        utassert(len(sel) == 1 && anchor == &a);
+        AnnotationSelectionSet(sel, anchor, nullptr);
+        utassert(len(sel) == 0 && anchor == nullptr);
+    }
+
+    // WindowTab + AnnotEditToolbar selection helpers
+    {
+        WindowTab tab(nullptr);
+        utassert(len(tab.selectedAnnotations) == 0 && tab.selectedAnnotation == nullptr);
+        utassert(!IsAnnotationSelected(&tab, &a));
+
+        SetSelectedAnnotation(&tab, &a);
+        utassert(len(tab.selectedAnnotations) == 1 && tab.selectedAnnotation == &a);
+        utassert(IsAnnotationSelected(&tab, &a));
+
+        AddSelectedAnnotation(&tab, &b);
+        utassert(len(tab.selectedAnnotations) == 2 && tab.selectedAnnotation == &b);
+        utassert(IsAnnotationSelected(&tab, &a) && IsAnnotationSelected(&tab, &b));
+
+        // Duplicate add updates anchor without duplicating
+        AddSelectedAnnotation(&tab, &a);
+        utassert(len(tab.selectedAnnotations) == 2 && tab.selectedAnnotation == &a);
+
+        ToggleSelectedAnnotation(&tab, &c);
+        utassert(len(tab.selectedAnnotations) == 3 && tab.selectedAnnotation == &c);
+        ToggleSelectedAnnotation(&tab, &c);
+        utassert(len(tab.selectedAnnotations) == 2 && !IsAnnotationSelected(&tab, &c));
+        utassert(tab.selectedAnnotation == &b);
+
+        // Collapse {a, b} -> {a} (must not early-return when anchor == &a)
+        SetSelectedAnnotation(&tab, &a);
+        utassert(len(tab.selectedAnnotations) == 1 && tab.selectedAnnotation == &a);
+        utassert(IsAnnotationSelected(&tab, &a) && !IsAnnotationSelected(&tab, &b));
+
+        AddSelectedAnnotation(&tab, &b);
+        CloseAnnotationUiForTab(&tab);
+        utassert(len(tab.selectedAnnotations) == 0 && tab.selectedAnnotation == nullptr);
+    }
+}
+
 static void SumatraPDF_UnitTests() {
+    AIChatModelEffort_UnitTests();
+    AIChatSessionAndAntiGravity_UnitTests();
+    AnnotationMultiSelect_UnitTests();
     RestrictedUseConfigTest();
     ControlFrameActionTest();
     OpenDdeCmdTest();

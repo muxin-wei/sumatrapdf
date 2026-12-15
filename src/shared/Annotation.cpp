@@ -2499,3 +2499,62 @@ AnnotationType CmdIdToAnnotationType(int cmdId) {
     // clang-format on
     return AnnotationType::Unknown;
 }
+
+bool AnnotationSelectionContains(const Vec<Annotation*>& sel, Annotation* annot) {
+    return annot && VecContains(sel, annot);
+}
+
+// Replace selection with `annot` (or clear all when null).
+void AnnotationSelectionSet(Vec<Annotation*>& sel, Annotation*& anchor, Annotation* annot) {
+    VecReset(sel);
+    if (annot) {
+        VecAppend(sel, annot);
+    }
+    anchor = annot;
+}
+
+// Toggle `annot` in `sel`, keeping `anchor` valid and inside `sel` iff non-empty.
+void AnnotationSelectionToggle(Vec<Annotation*>& sel, Annotation*& anchor, Annotation* annot) {
+    if (!annot) {
+        return;
+    }
+    if (VecContains(sel, annot)) {
+        VecRemove(sel, annot);
+        if (anchor == annot || !AnnotationSelectionContains(sel, anchor)) {
+            anchor = len(sel) > 0 ? sel[len(sel) - 1] : nullptr;
+        }
+        return;
+    }
+    VecAppend(sel, annot);
+    anchor = annot;
+}
+
+// Add `annot` if absent and make it the anchor; returns true if selection or anchor changed.
+bool AnnotationSelectionAdd(Vec<Annotation*>& sel, Annotation*& anchor, Annotation* annot) {
+    if (!annot) {
+        return false;
+    }
+    bool added = !VecContains(sel, annot);
+    if (added) {
+        VecAppend(sel, annot);
+    }
+    bool changed = added || anchor != annot;
+    anchor = annot;
+    return changed;
+}
+
+// Remove `annot` from `sel` and re-anchor if needed; returns true if anything changed.
+bool AnnotationSelectionRemove(Vec<Annotation*>& sel, Annotation*& anchor, Annotation* annot) {
+    if (!annot) {
+        return false;
+    }
+    bool had = VecContains(sel, annot);
+    if (had) {
+        VecRemove(sel, annot);
+    }
+    bool anchorChanged = (anchor == annot) || (anchor && !VecContains(sel, anchor));
+    if (anchorChanged) {
+        anchor = len(sel) > 0 ? sel[len(sel) - 1] : nullptr;
+    }
+    return had || anchorChanged;
+}

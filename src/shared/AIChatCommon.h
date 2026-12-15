@@ -73,6 +73,8 @@ enum class AIChatUpdateType {
 struct AIChatStreamCtx {
     HWND hwndFrame = nullptr;
     MainWindow* win = nullptr;
+    WindowTab* tab = nullptr;
+    u64 turnId = 0;
     int providerId = 0;
     Str sessionId; // owned; the session the output belongs to
 };
@@ -139,6 +141,11 @@ struct AIChatProvider {
     // parse one line of the process' stdout (reader thread); emit updates
     // via AIChatPostUpdate / AIChatStreamSetSessionId
     virtual void ParseStreamLine(Str line, AIChatStreamCtx* ctx) = 0;
+
+    virtual SeqStrings OptionItemsForModel(Str model, int* countOut, int* defaultOut);
+    virtual int NormalizeOptionForModel(Str model, int option);
+    virtual int CanonicalToOptionIndex(Str model, int canonicalOption);
+    virtual int OptionIndexToCanonical(Str model, int optionIdx);
 
     bool IsInstalled() { return len(FindExecutableTemp()) > 0; }
 };
@@ -236,6 +243,9 @@ TempStr AIChatFormatSessionIdTemp(const u8* bytes);
 int AIChatLabelMaxTextDx(int labelDx);
 TempStr AIChatFitPanelTitleTemp(PlatformFont* font, Str prefix, Str docName, int maxDx);
 
+void AntiGravitySilenceSession(Str convId);
+void AntiGravityDeleteSession(Str convId);
+
 AIChatBackend AIChatGetTabPanelOpen(WindowTab* tab);
 void AIChatSetTabPanelOpen(WindowTab* tab, AIChatBackend backend);
 void AIChatSyncPanelsToCurrentTab(MainWindow* win);
@@ -244,3 +254,4 @@ void AIChatUpdateSidebarDx(MainWindow* win, int dx, bool persist);
 void AIChatWaitForTabProcessesToFinish(MainWindow* win, bool (*tabHasRunningProcess)(WindowTab*));
 void AIChatSaveTabChatLog(WindowTab* tab, int providerId);
 void AIChatLoadTabChatLog(WindowTab* tab, int providerId);
+void AIChatClearTabChatLog(WindowTab* tab, int providerId);

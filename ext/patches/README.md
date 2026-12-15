@@ -73,6 +73,8 @@ relative to `ext/mupdf`, so `-p1` from inside that directory.
 | `0070-css-content-strings-only` | pseudo-element `content` renders only a string; `counters(...)` rendered its function name (#6409) |
 | `0071-fallback-font-cache-bold` | bold system fallback fonts cached apart from regular; a bold heading made later regular CJK text bold (#6420) |
 | `0072-html-media-link` | `<video>` / `<audio>` drawn as its poster or a `[video: name]` label linking to the media file, which the app opens in the system player (#6421) |
+| `0073-fallback-system-symbol-cjk-fonts` | fall back to system symbol/math/emoji and secondary Noto/CJKV fonts using shared `MUPDF_SCRIPT_*` constants in `fitz/font.h` |
+| `0074-pdf-appearance-cjk-and-symbols` | default unset `UCDN_SCRIPT_HAN` to `FZ_ADOBE_GB`, pass `cjk_font` to `pdf_add_cjk_font`, and map Unicode symbols via Symbol / ZapfDingbats / Song |
 
 That is the whole list: `ext/mupdf` is byte-for-byte `1.28.5` plus these
 patches, and nothing else.

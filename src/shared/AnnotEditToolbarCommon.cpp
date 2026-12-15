@@ -21,6 +21,7 @@
 #include "SumatraPDF.h"
 #include "MainWindow.h"
 #include "WindowTab.h"
+#include "CanvasCommon.h"
 #include "Commands.h"
 #include "Toolbar.h"
 #include "AppSettings.h"
@@ -749,8 +750,145 @@ void CollectItems(Annotation* annot, Vec<AnnotEditItem>& out) {
     }
 }
 
+void CollectMultiEditItems(WindowTab* tab, Vec<AnnotEditItem>& out) {
+    VecReset(out);
+    if (!tab) {
+        return;
+    }
+    if (len(tab->selectedAnnotations) <= 1) {
+        CollectItems(tab->selectedAnnotation, out);
+        return;
+    }
+    Annotation* firstFreeText = nullptr;
+    Annotation* firstColor = nullptr;
+    Annotation* firstInterior = nullptr;
+    Annotation* firstOpacity = nullptr;
+    Annotation* firstBorder = nullptr;
+    bool anyDeletable = false;
+    for (Annotation* a : tab->selectedAnnotations) {
+        if (!AnnotationIsLive(a)) {
+            continue;
+        }
+        AnnotationType tp = Type(a);
+        if (tp == AnnotationType::FreeText && !firstFreeText) {
+            firstFreeText = a;
+        }
+        if (AnnotationSupportsColor(tp) && !firstColor) {
+            firstColor = a;
+        }
+        if (AnnotationSupportsInteriorColor(tp) && !firstInterior) {
+            firstInterior = a;
+        }
+        if (AnnotationSupportsOpacity(tp) && !firstOpacity) {
+            firstOpacity = a;
+        }
+        if (AnnotationSupportsBorder(tp) && !firstBorder) {
+            firstBorder = a;
+        }
+        if (tp != AnnotationType::Widget) {
+            anyDeletable = true;
+        }
+    }
+    if (firstFreeText) {
+        AnnotEditItem it;
+        it.kind = AnnotEditKind::TextColor;
+        it.color = ColorWithOpacity(DefaultAppearanceTextColor(firstFreeText), firstFreeText, true);
+        it.tooltip = Tr("Text Color");
+        VecAppend(out, it);
+    }
+    if (firstColor) {
+        AnnotEditItem it;
+        it.kind = AnnotEditKind::Color;
+        AnnotationType tp = Type(firstColor);
+        it.color = ColorWithOpacity(GetColor(firstColor), firstColor, AnnotationSupportsOpacity(tp));
+        it.tooltip = Tr("Color");
+        VecAppend(out, it);
+    }
+    if (firstInterior) {
+        AnnotEditItem it;
+        it.kind = AnnotEditKind::InteriorColor;
+        AnnotationType tp = Type(firstInterior);
+        it.color = ColorWithOpacity(InteriorColor(firstInterior), firstInterior, AnnotationSupportsOpacity(tp));
+        it.tooltip = Tr("Interior Color");
+        VecAppend(out, it);
+    }
+    if (firstOpacity) {
+        AnnotEditItem it;
+        it.kind = AnnotEditKind::Opacity;
+        it.number = Opacity(firstOpacity);
+        it.tooltip = Tr("Opacity");
+        VecAppend(out, it);
+    }
+    if (firstBorder) {
+        AnnotEditItem it;
+        it.kind = AnnotEditKind::Border;
+        it.number = std::max(BorderWidth(firstBorder), 0);
+        it.tooltip = Tr("Border Width");
+        VecAppend(out, it);
+    }
+    if (firstFreeText) {
+        AnnotEditItem it;
+        it.kind = AnnotEditKind::TextSize;
+        it.number = DefaultAppearanceTextSize(firstFreeText);
+        it.tooltip = Tr("Text Size");
+        VecAppend(out, it);
+    }
+    if (anyDeletable) {
+        AnnotEditItem it;
+        it.kind = AnnotEditKind::Delete;
+        it.tooltip = Tr("Delete");
+        VecAppend(out, it);
+    }
+}
+
+bool IsAnnotationSelected(WindowTab* tab, Annotation* annot) {
+    if (!tab || !annot) {
+        return false;
+    }
+    return annot == tab->selectedAnnotation || AnnotationSelectionContains(tab->selectedAnnotations, annot);
+}
+
+void ToggleSelectedAnnotation(WindowTab* tab, Annotation* annot) {
+    if (!tab || !annot) {
+        return;
+    }
+    AnnotationSelectionToggle(tab->selectedAnnotations, tab->selectedAnnotation, annot);
+    tab->didScrollToSelectedAnnotation = false;
+    ScheduleShowSelectedAnnotationView(tab);
+    MainWindow* win = tab->win;
+    if (IsMainWindowValidAndNotClosing(win)) {
+        ScheduleRepaint(win, 0);
+        ToolbarUpdateStateForWindow(win, false);
+        UpdateAnnotEditToolbar(win);
+        UpdateAnnotFilterToolbar(win);
+    }
+}
+
+void AddSelectedAnnotation(WindowTab* tab, Annotation* annot) {
+    if (!tab || !annot) {
+        return;
+    }
+    bool changed = AnnotationSelectionAdd(tab->selectedAnnotations, tab->selectedAnnotation, annot);
+    MainWindow* win = tab->win;
+    if (!changed) {
+        if (IsMainWindowValidAndNotClosing(win)) {
+            UpdateAnnotEditToolbar(win);
+            UpdateAnnotFilterToolbar(win);
+        }
+        return;
+    }
+    tab->didScrollToSelectedAnnotation = false;
+    ScheduleShowSelectedAnnotationView(tab);
+    if (IsMainWindowValidAndNotClosing(win)) {
+        ScheduleRepaint(win, 0);
+        ToolbarUpdateStateForWindow(win, false);
+        UpdateAnnotEditToolbar(win);
+        UpdateAnnotFilterToolbar(win);
+    }
+}
+
 void ScheduleShowSelectedAnnotationView(WindowTab* tab) {
-    if (!tab || tab->pendingShowSelectedAnnotation) {
+    if (!tab || !tab->win || tab->pendingShowSelectedAnnotation) {
         return;
     }
     tab->pendingShowSelectedAnnotation = true;
@@ -794,48 +932,107 @@ void CollectPriorityAnnotPages(WindowTab* tab, Annotation* extra, Vec<int>& page
     if (extra) {
         AddAnnotPage(pages, extra->pageNo, n);
     }
+    for (Annotation* a : tab->selectedAnnotations) {
+        if (a) {
+            AddAnnotPage(pages, a->pageNo, n);
+        }
+    }
+}
+
+static void CollectLiveSelectedAnnots(WindowTab* tab, Vec<Annotation*>& out) {
+    VecReset(out);
+    if (!tab) {
+        return;
+    }
+    for (Annotation* a : tab->selectedAnnotations) {
+        if (AnnotationIsLive(a)) {
+            VecAppend(out, a);
+        }
+    }
+    if (len(out) == 0 && AnnotationIsLive(tab->selectedAnnotation)) {
+        VecAppend(out, tab->selectedAnnotation);
+    }
 }
 
 // how wide the stroke of an ink annotation is, from the Thickness slider of
 // its color drop-down
 void ChipThicknessPicked(AnnotEditToolbarBase* tb, int width) {
+    if (!LiveToolbarAnnot(tb)) {
+        return;
+    }
     WindowTab* tab = tb->tab;
-    Annotation* annot = tab ? tab->selectedAnnotation : nullptr;
-    if (!AnnotationIsLive(annot) || annot != tb->annot) {
+    Vec<Annotation*> targets;
+    CollectLiveSelectedAnnots(tab, targets);
+    if (len(targets) == 0) {
         return;
     }
-    if (BorderWidth(annot) == width) {
-        return;
+    EngineBase* engine = tab->GetEngine();
+    EngineMupdfBeginOperation(engine, len(targets) > 1 ? "Set border width" : "Set border width");
+    bool changed = false;
+    for (Annotation* a : targets) {
+        if (!AnnotationSupportsBorder(Type(a)) || BorderWidth(a) == width) {
+            continue;
+        }
+        SetBorderWidth(a, width);
+        changed = true;
     }
-    SetBorderWidth(annot, width);
-    AnnotChanged(tab);
+    EngineMupdfEndOperation(engine);
+    if (changed) {
+        AnnotChanged(tab);
+    }
 }
 
 void ChipOpacityPicked(AnnotEditToolbarBase* tb, int percent) {
+    if (!LiveToolbarAnnot(tb)) {
+        return;
+    }
     WindowTab* tab = tb->tab;
-    Annotation* annot = tab ? tab->selectedAnnotation : nullptr;
-    if (!AnnotationIsLive(annot) || annot != tb->annot) {
+    Vec<Annotation*> targets;
+    CollectLiveSelectedAnnots(tab, targets);
+    if (len(targets) == 0) {
         return;
     }
     int opacity = ((percent * 255) + 50) / 100;
-    if (Opacity(annot) == opacity) {
-        return;
+    EngineBase* engine = tab->GetEngine();
+    EngineMupdfBeginOperation(engine, "Set opacity");
+    bool changed = false;
+    for (Annotation* a : targets) {
+        if (!AnnotationSupportsOpacity(Type(a)) || Opacity(a) == opacity) {
+            continue;
+        }
+        SetOpacity(a, opacity);
+        changed = true;
     }
-    SetOpacity(annot, opacity);
-    AnnotChanged(tab);
+    EngineMupdfEndOperation(engine);
+    if (changed) {
+        AnnotChanged(tab);
+    }
 }
 
 void ChipTextSizePicked(AnnotEditToolbarBase* tb, int size) {
+    if (!LiveToolbarAnnot(tb)) {
+        return;
+    }
     WindowTab* tab = tb->tab;
-    Annotation* annot = tab ? tab->selectedAnnotation : nullptr;
-    if (!AnnotationIsLive(annot) || annot != tb->annot) {
+    Vec<Annotation*> targets;
+    CollectLiveSelectedAnnots(tab, targets);
+    if (len(targets) == 0) {
         return;
     }
-    if (DefaultAppearanceTextSize(annot) == size) {
-        return;
+    EngineBase* engine = tab->GetEngine();
+    EngineMupdfBeginOperation(engine, "Set text size");
+    bool changed = false;
+    for (Annotation* a : targets) {
+        if (Type(a) != AnnotationType::FreeText || DefaultAppearanceTextSize(a) == size) {
+            continue;
+        }
+        SetDefaultAppearanceTextSize(a, size);
+        changed = true;
     }
-    SetDefaultAppearanceTextSize(annot, size);
-    AnnotChanged(tab);
+    EngineMupdfEndOperation(engine);
+    if (changed) {
+        AnnotChanged(tab);
+    }
 }
 
 // tb->annot is non-owning. Save/reload frees the wrapper and only
@@ -860,12 +1057,42 @@ void DeleteAnnotationAndUpdateUI(WindowTab* tab, Annotation* annot) {
     if (!annot || !tab) {
         return;
     }
-    Annotation* keepSelected = annot == tab->selectedAnnotation ? nullptr : tab->selectedAnnotation;
-
     DetachAnnotationFromUI(annot);
     DeleteAnnotation(annot);
     RefreshAnnotationLists(tab);
-    SetSelectedAnnotation(tab, keepSelected);
+    if (IsMainWindowValidAndNotClosing(tab->win)) {
+        MainWindowRerender(tab->win);
+        ToolbarUpdateStateForWindow(tab->win, true);
+        UpdateAnnotEditToolbar(tab->win);
+        UpdateAnnotFilterToolbar(tab->win);
+    }
+}
+
+void DeleteSelectedAnnotationsAndUpdateUI(WindowTab* tab) {
+    if (!tab) {
+        return;
+    }
+    Vec<Annotation*> toDelete = tab->selectedAnnotations;
+    if (len(toDelete) == 0 && tab->selectedAnnotation) {
+        VecAppend(toDelete, tab->selectedAnnotation);
+    }
+    if (len(toDelete) == 0) {
+        return;
+    }
+    EngineBase* engine = tab->GetEngine();
+    bool hasOp = engine && EngineSupportsAnnotations(engine);
+    if (hasOp) {
+        EngineMupdfBeginOperation(engine, len(toDelete) > 1 ? "Delete annotations" : "Delete annotation");
+    }
+    for (Annotation* annot : toDelete) {
+        DetachAnnotationFromUI(annot);
+        DeleteAnnotation(annot);
+    }
+    if (hasOp) {
+        EngineMupdfEndOperation(engine);
+    }
+    RefreshAnnotationLists(tab);
+    SetSelectedAnnotation(tab, nullptr);
     if (IsMainWindowValidAndNotClosing(tab->win)) {
         MainWindowRerender(tab->win);
         ToolbarUpdateStateForWindow(tab->win, true);
@@ -920,6 +1147,7 @@ void DetachAnnotationFromUI(Annotation* annot) {
         return;
     }
     DetachAnnotationFromEditors(annot);
+    DetachAnnotFromMultiDrag(annot);
     CancelFormFieldEditIfWidget(annot);
     for (MainWindow* win : gWindows) {
         if (win->annotationBeingDragged == annot) {
@@ -935,9 +1163,12 @@ void DetachAnnotationFromUI(Annotation* annot) {
         int nTabs = win->TabCount();
         for (int i = 0; i < nTabs; i++) {
             WindowTab* t = win->GetTab(i);
-            if (t && t->selectedAnnotation == annot) {
-                t->selectedAnnotation = nullptr;
-                HideAnnotEditToolbar(win);
+            if (t && AnnotationSelectionRemove(t->selectedAnnotations, t->selectedAnnotation, annot)) {
+                if (len(t->selectedAnnotations) == 0) {
+                    HideAnnotEditToolbar(win);
+                } else if (IsCurrentTab(win, t)) {
+                    UpdateAnnotEditToolbar(win);
+                }
             }
         }
     }
@@ -1014,42 +1245,64 @@ TempStr AnnotEditorLayoutResultTemp(int, int, int* exitCodeOut, int) {
 // a color from the drop-down of the chip that was clicked last; its alpha is
 // the annotation's opacity, kColorUnset means no color at all
 void ChipColorPicked(AnnotEditToolbarBase* tb, Color col) {
-    WindowTab* tab = tb->tab;
-    Annotation* annot = tab ? tab->selectedAnnotation : nullptr;
-    if (!AnnotationIsLive(annot) || annot != tb->annot) {
+    if (!LiveToolbarAnnot(tb)) {
         return;
     }
-    AnnotationType type = Type(annot);
+    WindowTab* tab = tb->tab;
+    Vec<Annotation*> targets;
+    CollectLiveSelectedAnnots(tab, targets);
+    if (len(targets) == 0) {
+        return;
+    }
     bool isNone = (col == kColorUnset);
     PdfColor pdfCol = isNone ? 0 : WinToPdfColor(col);
     u8 opacity = isNone ? 0 : PdfColorAlpha(pdfCol);
-    bool setsOpacity = !isNone && AnnotationSupportsOpacity(type);
+    AnnotEditKind kind = ChipColorKind(tb);
     // a color and its opacity: one undo step
     EngineBase* engine = tab->GetEngine();
     EngineMupdfBeginOperation(engine, "Set color");
     defer {
         EngineMupdfEndOperation(engine);
     };
-    switch (ChipColorKind(tb)) {
-        case AnnotEditKind::Color:
-            // SetColor() takes the opacity from the color's alpha
-            SetColor(annot, setsOpacity ? pdfCol : OpaquePdfColor(pdfCol));
-            break;
-        case AnnotEditKind::InteriorColor:
-            // /IC has no alpha of its own, the annotation's opacity covers it
-            SetInteriorColor(annot, OpaquePdfColor(pdfCol));
-            if (setsOpacity) {
-                SetOpacity(annot, opacity);
-            }
-            break;
-        case AnnotEditKind::TextColor:
-            SetDefaultAppearanceTextColor(annot, OpaquePdfColor(pdfCol));
-            if (setsOpacity) {
-                SetOpacity(annot, opacity);
-            }
-            break;
-        default:
-            return;
+    bool changed = false;
+    for (Annotation* annot : targets) {
+        AnnotationType type = Type(annot);
+        bool setsOpacity = !isNone && AnnotationSupportsOpacity(type);
+        switch (kind) {
+            case AnnotEditKind::Color:
+                if (!AnnotationSupportsColor(type) || (isNone && AnnotationIsTextMarkup(type))) {
+                    break;
+                }
+                // SetColor() takes the opacity from the color's alpha
+                SetColor(annot, setsOpacity ? pdfCol : OpaquePdfColor(pdfCol));
+                changed = true;
+                break;
+            case AnnotEditKind::InteriorColor:
+                if (!AnnotationSupportsInteriorColor(type)) {
+                    break;
+                }
+                // /IC has no alpha of its own, the annotation's opacity covers it
+                SetInteriorColor(annot, OpaquePdfColor(pdfCol));
+                if (setsOpacity) {
+                    SetOpacity(annot, opacity);
+                }
+                changed = true;
+                break;
+            case AnnotEditKind::TextColor:
+                if (type != AnnotationType::FreeText) {
+                    break;
+                }
+                SetDefaultAppearanceTextColor(annot, OpaquePdfColor(pdfCol));
+                if (setsOpacity) {
+                    SetOpacity(annot, opacity);
+                }
+                changed = true;
+                break;
+            default:
+                return;
+        }
     }
-    AnnotChanged(tab);
+    if (changed) {
+        AnnotChanged(tab);
+    }
 }

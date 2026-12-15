@@ -3067,7 +3067,10 @@ static SeqStrings gMimeTypes =
     ".svg\0image/svg+xml\0"
     ".txt\0text/plain\0"
     ".md\0text/plain\0"
-    ".json\0application/json\0";
+    ".json\0application/json\0"
+    ".woff2\0font/woff2\0"
+    ".woff\0font/woff\0"
+    ".ttf\0font/ttf\0";
 
 // ext is like ".png"; returns e.g. "image/png", or {} if the extension is not a
 // known type. If the matched type is an image and imgExt (the real extension

@@ -28,6 +28,7 @@
 #include "mupdf/fitz/geometry.h"
 #include "mupdf/fitz/buffer.h"
 #include "mupdf/fitz/color.h"
+#include "mupdf/ucdn.h"
 
 /* forward declaration for circular dependency */
 struct fz_device;
@@ -138,6 +139,17 @@ fz_buffer **fz_font_t3_procs(fz_context *ctx, fz_font *font);
 
 /* common CJK font collections */
 enum { FZ_ADOBE_CNS, FZ_ADOBE_GB, FZ_ADOBE_JAPAN, FZ_ADOBE_KOREA };
+
+/* Extra scripts for special fallback fonts (defined after UCDN_LAST_SCRIPT) */
+enum
+{
+	MUPDF_SCRIPT_MUSIC = UCDN_LAST_SCRIPT + 1,
+	MUPDF_SCRIPT_MATH,
+	MUPDF_SCRIPT_SYMBOLS,
+	MUPDF_SCRIPT_SYMBOLS2,
+	MUPDF_SCRIPT_EMOJI,
+	MUPDF_SCRIPT_CJKV
+};
 
 /**
 	Every fz_font carries a set of flags

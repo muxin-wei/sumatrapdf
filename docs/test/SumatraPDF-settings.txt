@@ -203,6 +203,7 @@ Annotations [
 	InkColors = #66ffff00 #668bf05d #6699defa #66f199d2 #66e24745
 	InkBorderWidth = 16
 	PopupFontSize = 0
+	PopupOpacity = 100
 ]
 
 ExternalViewers [

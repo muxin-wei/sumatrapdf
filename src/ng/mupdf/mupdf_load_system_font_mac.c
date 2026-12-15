@@ -339,6 +339,18 @@ static unsigned int fallback_rune(int script) {
         case UCDN_SCRIPT_HAN:
         case UCDN_SCRIPT_BOPOMOFO:
             return 0x4e00;
+        case MUPDF_SCRIPT_MATH:
+            return 0x2211;
+        case MUPDF_SCRIPT_MUSIC:
+            return 0x266a;
+        case MUPDF_SCRIPT_SYMBOLS:
+            return 0x2605;
+        case MUPDF_SCRIPT_SYMBOLS2:
+            return 0x25a0;
+        case MUPDF_SCRIPT_EMOJI:
+            return 0x1f600;
+        case MUPDF_SCRIPT_CJKV:
+            return 0x20000;
         default:
             return 0x0041;
     }

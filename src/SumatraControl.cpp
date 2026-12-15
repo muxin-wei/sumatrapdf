@@ -401,7 +401,8 @@ static TempStr MarkupAnnotsResultTemp(Str action, int x, int y, int* exitCodeOut
         bool isRedact = tp == AnnotationType::Redact;
         bool isFileAttachment = tp == AnnotationType::FileAttachment;
         bool isFreeText = tp == AnnotationType::FreeText;
-        if (!isMarkup && !isShape && !isStamp && !isRedact && !isFileAttachment && !isFreeText) {
+        bool isText = tp == AnnotationType::Text;
+        if (!isMarkup && !isShape && !isStamp && !isRedact && !isFileAttachment && !isFreeText && !isText) {
             continue;
         }
         Str typeName = StrL("other");
@@ -431,6 +432,8 @@ static TempStr MarkupAnnotsResultTemp(Str action, int x, int y, int* exitCodeOut
             typeName = StrL("FileAttachment");
         } else if (tp == AnnotationType::FreeText) {
             typeName = StrL("FreeText");
+        } else if (tp == AnnotationType::Text) {
+            typeName = StrL("Text");
         }
         if (isRedact) {
             Vec<RectF> quads = GetQuadPointsAsRect(a);
@@ -445,7 +448,7 @@ static TempStr MarkupAnnotsResultTemp(Str action, int x, int y, int* exitCodeOut
             n++;
             continue;
         }
-        if (isShape || isStamp || isFileAttachment || isFreeText) {
+        if (isShape || isStamp || isFileAttachment || isFreeText || isText) {
             RectF r = GetRect(a);
             Rect screen = dm->CvtToScreen(PageNo(a), r);
             out.Append(fmt("type=%s page=%d rect=%g,%g,%g,%g screen=%d,%d,%d,%d\n", typeName, PageNo(a), r.x, r.y, r.dx,
@@ -479,6 +482,9 @@ static TempStr MarkupAnnotsResultTemp(Str action, int x, int y, int* exitCodeOut
                     out.Append(fmt("inkRect=%g,%g,%g,%g\n", lo.x, lo.y, hi.x - lo.x, hi.y - lo.y));
                 }
             }
+            out.Append(StrL("color="));
+            SerializePdfColor(GetColor(a), out);
+            out.Append(StrL("\n"));
             n++;
             continue;
         }
@@ -521,10 +527,11 @@ static TempStr MarkupAnnotsResultTemp(Str action, int x, int y, int* exitCodeOut
     int modified = EngineHasUnsavedAnnotations(engine) ? 1 : 0;
     out.Append(fmt("undo canUndo=%d canRedo=%d modified=%d\n", canUndo, canRedo, modified));
     bool hasNotification = GetNotificationForGroup(gWindows[0]->hwndCanvas, kNotifAnnotation) != nullptr;
-    bool selectedHover = tab->selectedAnnotation && tab->selectedAnnotation == gWindows[0]->annotationUnderCursor;
-    out.Append(fmt("state selected=%d hover=%d editToolbar=%d notification=%d selectedHover=%d\n",
+    bool selectedHover = tab->selectedAnnotation && IsAnnotationSelected(tab, gWindows[0]->annotationUnderCursor);
+    out.Append(fmt("state selected=%d hover=%d editToolbar=%d notification=%d selectedHover=%d selectedCount=%d\n",
                    tab->selectedAnnotation ? 1 : 0, gWindows[0]->annotationUnderCursor ? 1 : 0,
-                   gWindows[0]->pdfAnnotationsToolbarEnabled ? 1 : 0, hasNotification ? 1 : 0, selectedHover ? 1 : 0));
+                   gWindows[0]->pdfAnnotationsToolbarEnabled ? 1 : 0, hasNotification ? 1 : 0, selectedHover ? 1 : 0,
+                   len(tab->selectedAnnotations)));
     out.Append(AnnotEditToolbarStateTemp(gWindows[0]));
     out.Append(AnnotColorPopupStateTemp());
     out.Append(AnnotFilterToolbarStateTemp(gWindows[0]));

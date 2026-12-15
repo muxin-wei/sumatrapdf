@@ -42,4 +42,52 @@ void AppSettingsTest() {
     utassert(str::Eq(out, expect));
     str::Free(out);
     DeleteSettings(loaded);
+
+    // PopupOpacity defaults to 100, clamps to [kAnnotPopupOpacityMin, 100], and round-trips
+    Settings* prevSettings = gSettings;
+    bool prevDontSave = gDontSaveSettings;
+    gDontSaveSettings = true;
+
+    Settings* popupDef = NewSettings({});
+    utassert(popupDef != nullptr);
+    utassert(popupDef->annotations.popupOpacity == 100);
+    gSettings = popupDef;
+    utassert(GetAnnotPopupOpacity() == 100);
+
+    SetAnnotPopupOpacity(0);
+    utassert(popupDef->annotations.popupOpacity == kAnnotPopupOpacityMin);
+    utassert(GetAnnotPopupOpacity() == kAnnotPopupOpacityMin);
+
+    SetAnnotPopupOpacity(150);
+    utassert(popupDef->annotations.popupOpacity == 100);
+    utassert(GetAnnotPopupOpacity() == 100);
+
+    SetAnnotPopupOpacity(45);
+    utassert(popupDef->annotations.popupOpacity == 45);
+    utassert(GetAnnotPopupOpacity() == 45);
+
+    Str saved = SerializeSettings(popupDef, {});
+    Settings* reloaded = NewSettings(saved);
+    utassert(reloaded != nullptr);
+    utassert(reloaded->annotations.popupOpacity == 45);
+    gSettings = reloaded;
+    utassert(GetAnnotPopupOpacity() == 45);
+    str::Free(saved);
+    DeleteSettings(reloaded);
+    DeleteSettings(popupDef);
+
+    Settings* lowLoaded = NewSettings(StrL("Annotations [\n\tPopupOpacity = 3\n]\n"));
+    utassert(lowLoaded != nullptr);
+    gSettings = lowLoaded;
+    utassert(GetAnnotPopupOpacity() == kAnnotPopupOpacityMin);
+    DeleteSettings(lowLoaded);
+
+    Settings* highLoaded = NewSettings(StrL("Annotations [\n\tPopupOpacity = 200\n]\n"));
+    utassert(highLoaded != nullptr);
+    gSettings = highLoaded;
+    utassert(GetAnnotPopupOpacity() == 100);
+    DeleteSettings(highLoaded);
+
+    gSettings = prevSettings;
+    gDontSaveSettings = prevDontSave;
 }

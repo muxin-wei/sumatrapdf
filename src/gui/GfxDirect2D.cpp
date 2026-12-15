@@ -27,6 +27,7 @@
 #ifdef DrawText
 #undef DrawText
 #endif
+#include <d2d1_1.h>
 #include <d2d1.h>
 #include <dwrite.h>
 
@@ -744,7 +745,8 @@ void GfxDirect2D::DrawText(Str s, const Rect& r, u32 flags, PlatformFont* font, 
     // text that can't be ellipsized isn't clipped either, same as the gdi side
     bool ellipsize = (fl & (gfxTextEllipsis | gfxTextPathEllipsis)) != 0;
     bool noClip = (!ellipsize && !wrap) || (fl & gfxTextNoClip);
-    auto opts = noClip ? D2D1_DRAW_TEXT_OPTIONS_NONE : D2D1_DRAW_TEXT_OPTIONS_CLIP;
+    auto opts = (D2D1_DRAW_TEXT_OPTIONS)((noClip ? D2D1_DRAW_TEXT_OPTIONS_NONE : D2D1_DRAW_TEXT_OPTIONS_CLIP) |
+                                         D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
     target->DrawText(ws.s, (UINT32)ws.len, format, ToD2DRect(r), br, opts);
 }
 

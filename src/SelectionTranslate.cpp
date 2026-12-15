@@ -218,9 +218,12 @@ static void PopulateEngineDropDown(DropDown* dd, TranslateEngine selected) {
 static bool RunTranslation(AIChatBackend backend, Str srcLang, Str dstLang, Str text, Str& msgOut) {
     TempStr geminiKey = GetEnvVariableTemp(StrL("GEMINI_API_KEY"));
     if (len(geminiKey) > 0) {
-        TempStr url = fmt("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent?key=%s", geminiKey);
+        TempStr url =
+            fmt("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent?key=%s",
+                geminiKey);
         TempStr prompt = BuildTranslationPromptTemp(srcLang, dstLang, text);
-        TempStr body = fmt("{\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"%s\"}]}]}", AIChatJsonEscapeTemp(prompt));
+        TempStr body =
+            fmt("{\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"%s\"}]}]}", AIChatJsonEscapeTemp(prompt));
         HttpRsp rsp;
         if (HttpPostUrl(url, StrL("application/json"), {}, body, &rsp) && IsHttpRspOk(&rsp)) {
             Str respData = ToStr(rsp.data);
@@ -272,12 +275,28 @@ static bool RunTranslation(AIChatBackend backend, Str srcLang, Str dstLang, Str 
 
     if (!readOk) {
         TerminateProcess(launch.hProcess, 1);
+        WaitForSingleObject(launch.hProcess, 1000);
         AIChatCloseProcess(&launch.hProcess, false);
+
+        if (backend == AIChatBackend::AntiGravity) {
+            TempStr cid = AIChatJsonStrTemp(ToStr(output), StrL("conversation_id"));
+            if (len(cid) > 0) {
+                AntiGravityDeleteSession(cid);
+            }
+        }
         msgOut = str::Dup(Tr("Translation timed out."));
         LogTranslation(backend, StrL("<<< error"), msgOut);
         return false;
     }
+    WaitForSingleObject(launch.hProcess, 1000);
     AIChatCloseProcess(&launch.hProcess, false);
+
+    if (backend == AIChatBackend::AntiGravity) {
+        TempStr cid = AIChatJsonStrTemp(ToStr(output), StrL("conversation_id"));
+        if (len(cid) > 0) {
+            AntiGravityDeleteSession(cid);
+        }
+    }
 
     LogTranslation(backend, StrL("<<< raw"), ToStr(output));
 

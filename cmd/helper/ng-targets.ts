@@ -611,6 +611,7 @@ const enginesSources = [
 // one because src/ holds the UI too.
 const appSources = [
   "src/ng/Accelerators.cpp",
+  "src/ng/AIChatModelLogic.cpp",
   "src/ng/AIChatProcess.cpp",
   "src/ng/AppDecisions.cpp",
   "src/ng/AppSettings.cpp",

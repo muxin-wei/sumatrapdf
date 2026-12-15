@@ -20,6 +20,7 @@
 #include "base/GdiPlusUtil.h"
 #include "base/Pixmap.h"
 #include "base/AutoWin.h"
+#include "base/Win.h"
 
 #include "gui/PlatformFont.h"
 #include "gui/Gfx.h"
@@ -35,7 +36,7 @@ GfxGdiplus::GfxGdiplus(HDC hdc) {
     gfx = new Graphics(hdc);
     ownsGfx = true;
     InitGraphicsMode(gfx);
-    textColor = GetTextColor(hdc);
+    textColor = hdc ? GetTextColor(hdc) : 0;
 }
 
 GfxGdiplus::GfxGdiplus(Graphics* g) {
@@ -268,10 +269,15 @@ Gdiplus::Font* GfxGdiplus::GetGdiplusFont(PlatformFont* font, bool* owned) {
     if (!hf && hdc) {
         hf = (HFONT)GetCurrentObject(hdc, OBJ_FONT);
     }
-    if (!hf || !hdc) {
+    if (!hf) {
         return nullptr;
     }
-    f = new Gdiplus::Font(hdc, hf);
+    if (hdc) {
+        f = new Gdiplus::Font(hdc, hf);
+    } else {
+        AutoReleaseDC screenDc(nullptr);
+        f = new Gdiplus::Font(screenDc, hf);
+    }
     if (f->GetLastStatus() != Gdiplus::Ok) {
         delete f;
         return nullptr;
@@ -287,18 +293,151 @@ Gdiplus::Font* GfxGdiplus::GetGdiplusFont(PlatformFont* font, bool* owned) {
     return f;
 }
 
+static bool HasNonAscii(WStr ws) {
+    for (int i = 0; i < len(ws); i++) {
+        if (ws.s[i] >= 0x80) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool FontCoversAllGlyphs(HFONT hf, WStr ws) {
+    int n = len(ws);
+    if (!hf || n == 0) {
+        return false;
+    }
+    AutoReleaseDC screenDc(nullptr);
+    AutoRestoreFont prev(screenDc, hf);
+    WORD stackGids[256];
+    WORD* gids = (n <= dimofi(stackGids)) ? stackGids : AllocArrayTemp<WORD>(n);
+    if (!gids) {
+        return false;
+    }
+    DWORD res = GetGlyphIndicesW(screenDc, ws.s, n, gids, GGI_MARK_NONEXISTING_GLYPHS);
+    if (res == GDI_ERROR) {
+        return false;
+    }
+    for (int i = 0; i < n; i++) {
+        if (gids[i] == 0xFFFF) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static uint ToGdiDrawTextFmt(u32 flags) {
+    uint fmt = DT_NOPREFIX;
+    bool wrap = (flags & gfxTextWrap) != 0;
+    bool ellipsis = (flags & (gfxTextEllipsis | gfxTextPathEllipsis)) != 0;
+    if (wrap) {
+        fmt |= DT_WORDBREAK;
+    }
+    if (flags & gfxTextPathEllipsis) {
+        fmt |= DT_PATH_ELLIPSIS;
+    } else if (flags & gfxTextEllipsis) {
+        fmt |= wrap ? DT_WORD_ELLIPSIS : DT_END_ELLIPSIS;
+    }
+    if (!wrap && (ellipsis || (flags & (gfxTextSingleLine | gfxTextVCenter)))) {
+        fmt |= DT_SINGLELINE;
+    }
+    if (flags & gfxTextVCenter) {
+        fmt |= DT_VCENTER;
+    }
+    if ((!ellipsis && !wrap) || (flags & gfxTextNoClip)) {
+        fmt |= DT_NOCLIP;
+    }
+    if (flags & gfxTextRtl) {
+        fmt |= DT_RTLREADING;
+    }
+    if (flags & gfxTextCenter) {
+        fmt |= DT_CENTER;
+    } else if (flags & gfxTextRight) {
+        fmt |= DT_RIGHT;
+    }
+    return fmt;
+}
+
+static bool DrawTextGdiFallback(Graphics* gfx, HDC memberHdc, WStr ws, const Rect& r, u32 flags, PlatformFont* font,
+                                Gdiplus::Font* gdipFont, Color col) {
+    if (!gfx || len(ws) == 0) {
+        return false;
+    }
+    HFONT hf = font ? font->GetHFont() : nullptr;
+    HFONT tempFont = nullptr;
+    if (!hf && gdipFont) {
+        LOGFONTW lf{};
+        if (gdipFont->GetLogFontW(gfx, &lf) == Gdiplus::Ok) {
+            tempFont = CreateFontIndirectW(&lf);
+            hf = tempFont;
+        }
+    }
+    if (!hf && memberHdc) {
+        hf = (HFONT)GetCurrentObject(memberHdc, OBJ_FONT);
+    }
+
+    bool fromGraphics = false;
+    HDC dc = gfx->GetHDC();
+    if (dc) {
+        fromGraphics = true;
+    } else {
+        dc = memberHdc;
+    }
+    if (!dc) {
+        if (tempFont) {
+            DeleteObject(tempFont);
+        }
+        return false;
+    }
+
+    int prevBk = SetBkMode(dc, TRANSPARENT);
+    COLORREF prevCol = SetTextColor(dc, col);
+    HGDIOBJ prevFont = hf ? SelectObject(dc, hf) : nullptr;
+    RECT rc = ToRECT(r);
+    DrawTextW(dc, ws.s, len(ws), &rc, ToGdiDrawTextFmt(flags));
+    if (prevFont) {
+        SelectObject(dc, prevFont);
+    }
+    SetTextColor(dc, prevCol);
+    if (prevBk != 0) {
+        SetBkMode(dc, prevBk);
+    }
+    if (fromGraphics) {
+        gfx->ReleaseHDC(dc);
+    }
+    if (tempFont) {
+        DeleteObject(tempFont);
+    }
+    return true;
+}
+
 void GfxGdiplus::DrawText(Str s, const Rect& r, u32 flags, PlatformFont* font, Color col) {
-    if (r.IsEmpty() || len(s) == 0) {
+    if (!gfx || r.IsEmpty() || len(s) == 0) {
         return;
     }
     bool ownsFont = false;
     Gdiplus::Font* f = GetGdiplusFont(font, &ownsFont);
+    TempWStr ws = ToWStrTemp(s);
+    if (HasNonAscii(ws)) {
+        HFONT hf = font ? font->GetHFont() : nullptr;
+        if (!hf && !f && hdc) {
+            hf = (HFONT)GetCurrentObject(hdc, OBJ_FONT);
+        }
+        if (!FontCoversAllGlyphs(hf, ws)) {
+            Color c = (col == kColorUnset) ? textColor : col;
+            if (DrawTextGdiFallback(gfx, hdc, ws, r, flags, font, f, c)) {
+                if (ownsFont) {
+                    delete f;
+                }
+                return;
+            }
+        }
+    }
     if (!f) {
         return;
     }
     StringFormat sf(StringFormat::GenericTypographic());
     InitStringFormat(sf, flags);
-    TempWStr ws = ToWStrTemp(s);
 
     bool trims = (flags & (gfxTextEllipsis | gfxTextPathEllipsis)) && !(flags & gfxTextWrap);
     if (trims) {
@@ -320,11 +459,29 @@ void GfxGdiplus::DrawText(Str s, const Rect& r, u32 flags, PlatformFont* font, C
 }
 
 void GfxGdiplus::DrawTextAt(Str s, Point pos, u32 flags, PlatformFont* font, Color col) {
-    if (len(s) == 0) {
+    if (!gfx || len(s) == 0) {
         return;
     }
     bool ownsFont = false;
     Gdiplus::Font* f = GetGdiplusFont(font, &ownsFont);
+    TempWStr ws = ToWStrTemp(s);
+    if (HasNonAscii(ws)) {
+        HFONT hf = font ? font->GetHFont() : nullptr;
+        if (!hf && !f && hdc) {
+            hf = (HFONT)GetCurrentObject(hdc, OBJ_FONT);
+        }
+        if (!FontCoversAllGlyphs(hf, ws)) {
+            Rect r = {pos.x, pos.y, 0, 0};
+            u32 fl = (flags & gfxTextRtl) | gfxTextSingleLine | gfxTextNoClip;
+            Color c = (col == kColorUnset) ? textColor : col;
+            if (DrawTextGdiFallback(gfx, hdc, ws, r, fl, font, f, c)) {
+                if (ownsFont) {
+                    delete f;
+                }
+                return;
+            }
+        }
+    }
     if (!f) {
         return;
     }
@@ -337,7 +494,6 @@ void GfxGdiplus::DrawTextAt(Str s, Point pos, u32 flags, PlatformFont* font, Col
     }
     sf.SetFormatFlags(ff);
     SolidBrush br(ToGdipColor(col == kColorUnset ? textColor : col));
-    TempWStr ws = ToWStrTemp(s);
     gfx->DrawString(ws.s, ws.len, f, Gdiplus::PointF((float)pos.x, (float)pos.y), &sf, &br);
     if (ownsFont) {
         delete f;
@@ -352,15 +508,23 @@ Size GdiplusMeasureText(PlatformFont* font, Str s) {
 }
 
 Size GfxGdiplus::MeasureText(Str s, PlatformFont* font) {
-    if (len(s) == 0) {
+    if (!gfx || len(s) == 0) {
         return {};
+    }
+    TempWStr ws = ToWStrTemp(s);
+    if (HasNonAscii(ws)) {
+        HFONT hf = font ? font->GetHFont() : nullptr;
+        if (!FontCoversAllGlyphs(hf, ws)) {
+            AutoReleaseDC screenDc(nullptr);
+            return HdcMeasureText(screenDc, s, 4096, DT_LEFT | DT_SINGLELINE | DT_NOPREFIX | DT_NOCLIP, hf);
+        }
     }
     bool ownsFont = false;
     Gdiplus::Font* f = GetGdiplusFont(font, &ownsFont);
     if (!f) {
         return {};
     }
-    RectF bbox = MeasureTextAccurate(gfx, f, ToWStrTemp(s));
+    RectF bbox = MeasureTextAccurate(gfx, f, ws);
     if (ownsFont) {
         delete f;
     }

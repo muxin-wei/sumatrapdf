@@ -327,6 +327,7 @@ function sumatrapdf_files()
     "MarkdownToc.*",
     "EmbeddedResources.*",
     "AIChatCommon.*",
+    "AIChatModelLogic.*",
     "AIChatPanel.*",
     "AIChatPanelCommon.*",
     "AIAntiGravity.*",

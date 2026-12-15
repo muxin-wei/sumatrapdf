@@ -2389,9 +2389,8 @@ static void PasteAnnotationInTab(MainWindow* win, WindowTab* tab) {
 
 void DeleteSelectedAnnotation(MainWindow* win) {
     WindowTab* tab = IsMainWindowValidAndNotClosing(win) ? win->CurrentTab() : nullptr;
-    Annotation* annot = tab ? tab->selectedAnnotation : nullptr;
-    if (annot) {
-        DeleteAnnotationAndUpdateUI(tab, annot);
+    if (tab && (tab->selectedAnnotation || len(tab->selectedAnnotations) > 0)) {
+        DeleteSelectedAnnotationsAndUpdateUI(tab);
     }
 }
 
@@ -4646,10 +4645,10 @@ bool FrameOnKeydown(MainWindow* win, int key, bool isCtrl, bool isShift, bool is
         gIsDivideKeyDown = true;
     } else if (VK_DELETE == key && !isCtrl && !isShift) {
         WindowTab* tab = win->CurrentTab();
-        if (!tab || !tab->selectedAnnotation) {
+        if (!tab || (!tab->selectedAnnotation && len(tab->selectedAnnotations) == 0)) {
             return false;
         }
-        DeleteAnnotationAndUpdateUI(tab, tab->selectedAnnotation);
+        DeleteSelectedAnnotationsAndUpdateUI(tab);
     } else {
         return false;
     }
@@ -5105,7 +5104,7 @@ void ExecuteCmd(MainWindow* win, int cmdId) {
         case CmdDiscardChanges:
             // revert to the on-disk version, discarding unsaved changes
             if (tab && win->IsDocLoaded()) {
-                if (tab->selectedAnnotation) {
+                if (tab->selectedAnnotation || len(tab->selectedAnnotations) > 0) {
                     SetSelectedAnnotation(tab, nullptr);
                 }
                 CloseAnnotationUiForTab(tab);
@@ -5180,8 +5179,8 @@ void ExecuteCmd(MainWindow* win, int cmdId) {
             if (DialogsAccelTable(win) != DialogAccels::All) {
                 break;
             }
-            if (tab && tab->selectedAnnotation) {
-                DeleteAnnotationAndUpdateUI(tab, tab->selectedAnnotation);
+            if (tab && (tab->selectedAnnotation || len(tab->selectedAnnotations) > 0)) {
+                DeleteSelectedAnnotationsAndUpdateUI(tab);
             } else if (tab && win->annotationUnderCursor) {
                 DeleteAnnotationAndUpdateUI(tab, win->annotationUnderCursor);
             }

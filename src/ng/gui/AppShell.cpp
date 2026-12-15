@@ -2745,7 +2745,7 @@ void ShellView::OnKeyDown(ShellView* self, gp::Ctx* cx, const gp::KeyEvent* ev) 
             // that follows still runs OnFrameKeyEsc
             CanvasCancelDrag(win);
             WindowTab* tabEsc = win->CurrentTab();
-            if (tabEsc && tabEsc->selectedAnnotation) {
+            if (tabEsc && (tabEsc->selectedAnnotation || len(tabEsc->selectedAnnotations) > 0)) {
                 SetSelectedAnnotation(tabEsc, nullptr);
             }
             if (StopKeyboardLinkFollowing(win)) {

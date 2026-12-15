@@ -542,7 +542,7 @@ struct AntiGravity {
     Str model;
     // extra Antigravity model IDs for the dropdown, comma-separated
     Str models;
-    // Antigravity effort level: 0=Low, 1=Medium, 2=High, 3=Max
+    // Antigravity effort level: 0=Low, 1=Medium, 2=High, 3=XHigh, 4=Max
     int effort;
     // if true, pass --dangerously-skip-permissions to Antigravity CLI so
     // it can read the current file etc. in headless print mode (agy cannot
@@ -823,6 +823,9 @@ struct Annotations {
     // clicked, in pixels; 0 uses UIFontSize. Not scaled by the display
     // scaling
     int popupFontSize;
+    // opacity of the text annotation editing and popup box in percent
+    // (10-100); 100 is fully opaque
+    int popupOpacity;
 };
 
 // reading bar (View menu): a horizontal band on the page to keep your

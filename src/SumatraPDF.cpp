@@ -74,6 +74,7 @@
 #include "AppSettings.h"
 #include "AppTools.h"
 #include "Canvas.h"
+#include "CanvasCommon.h"
 #include "RefHover.h"
 #include "base/CrashHandler.h"
 #include "ExternalViewers.h"
@@ -2380,10 +2381,12 @@ void ReloadDocument(MainWindow* win, bool autoRefresh, bool canAskForPassword) {
     // manual reload is about to replace the document with an error page).
     InvalidateEditAnnotationsOnEngineChange(tab);
     tab->selectedAnnotation = nullptr;
+    VecReset(tab->selectedAnnotations);
     EndPdfEditOperation(win);
     win->annotationBeingDragged = nullptr;
     win->annotationBeingResized = false;
     win->annotationUnderCursor = nullptr;
+    ClearAnnotMultiDrag(win);
     ReplaceDocumentInCurrentTab(&args, ctrl, fs);
 
     RefreshEditAnnotationsAfterEngineChange(tab);
@@ -2987,6 +2990,7 @@ void DeleteMainWindow(MainWindow* win) {
     DeletePropertiesWindow(win->hwndFrame);
     DestroyToolbar(win);
     RevokeCanvasDropTarget(win->hwndCanvas);
+    ClearAnnotMultiDrag(win);
 
     ReportIf(win->findThread && WaitForSingleObject(win->findThread, 0) == WAIT_TIMEOUT);
     ReportIf(win->printThread && WaitForSingleObject(win->printThread, 0) == WAIT_TIMEOUT);
@@ -4712,6 +4716,7 @@ static void CloseDocumentInCurrentTab(MainWindow* win, bool keepUIEnabled, bool 
     WindowTab* currentTab = win->CurrentTab();
     if (currentTab) {
         currentTab->selectedAnnotation = nullptr;
+        VecReset(currentTab->selectedAnnotations);
         bool hadReading = !deleteModel && (GetReadAloudSourceTab() == currentTab || CanContinueReadAloud(currentTab));
         ResetReadAloudStateForTab(currentTab);
         if (hadReading && win->hwndCanvas) {
@@ -8239,7 +8244,7 @@ static bool FrameOnKeydown(MainWindow* win, WPARAM key, LPARAM lp) {
         CancelDrag(win);
         // and leave a selected annotation's edit mode (issue #5933)
         WindowTab* tabEsc = win->CurrentTab();
-        if (tabEsc && tabEsc->selectedAnnotation) {
+        if (tabEsc && (tabEsc->selectedAnnotation || len(tabEsc->selectedAnnotations) > 0)) {
             SetSelectedAnnotation(tabEsc, nullptr);
         }
         return true;
@@ -8299,8 +8304,8 @@ static bool FrameOnKeydown(MainWindow* win, WPARAM key, LPARAM lp) {
         gIsDivideKeyDown = true;
     } else if (VK_DELETE == key && !isCtrl && !isShift) {
         WindowTab* tab = win->CurrentTab();
-        if (tab && tab->selectedAnnotation) {
-            DeleteAnnotationAndUpdateUI(tab, tab->selectedAnnotation);
+        if (tab && (tab->selectedAnnotation || len(tab->selectedAnnotations) > 0)) {
+            DeleteSelectedAnnotationsAndUpdateUI(tab);
         }
     } else {
         return false;
@@ -11223,9 +11228,13 @@ static LRESULT FrameOnCommand(MainWindow* win, HWND hwnd, UINT msg, WPARAM wp, L
             }
             TempStr prompt;
             if (len(selText) > 0) {
-                prompt = fmt("请解析并翻译所选内容与公式（若包含外文请给出精准的学术中文翻译与概念解析；若包含数学公式请给出逐步推导并用标准LaTeX格式 $...$ 和 $$...$$ 排版）：\n\n%s", selText);
+                prompt =
+                    fmt("请解析并翻译所选内容与公式（若包含外文请给出精准的学术中文翻译与概念解析；若包含数学公式请给出"
+                        "逐步推导并用标准LaTeX格式 $...$ 和 $$...$$ 排版）：\n\n%s",
+                        selText);
             } else {
-                prompt = str::DupTemp(StrL("请分析所选区域中的数学公式或图表，给出详细的推导过程并用标准LaTeX格式排版。"));
+                prompt =
+                    str::DupTemp(StrL("请分析所选区域中的数学公式或图表，给出详细的推导过程并用标准LaTeX格式排版。"));
             }
             SendAIChatTurn(win, prompt, dataUrl, cropFilePath);
             str::Free(dataUrl);
@@ -11681,13 +11690,17 @@ static LRESULT FrameOnCommand(MainWindow* win, HWND hwnd, UINT msg, WPARAM wp, L
             // Ctrl+Delete always removes the annot under the cursor, even when
             // the annotation list has a different selection.
             Annotation* annot = GetAnnotionUnderCursor(tab, nullptr, lp);
-            if (!annot) {
-                annot = tab->selectedAnnotation;
-            }
-            if (!annot) {
+            if (annot && !IsAnnotationSelected(tab, annot)) {
+                DeleteAnnotationAndUpdateUI(tab, annot);
                 return 0;
             }
-            DeleteAnnotationAndUpdateUI(tab, annot);
+            if (tab->selectedAnnotation || len(tab->selectedAnnotations) > 0) {
+                DeleteSelectedAnnotationsAndUpdateUI(tab);
+                return 0;
+            }
+            if (annot) {
+                DeleteAnnotationAndUpdateUI(tab, annot);
+            }
             return 0;
         } break;
 

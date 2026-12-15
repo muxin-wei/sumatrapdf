@@ -437,6 +437,13 @@ static void RebuildList(AnnotFilterToolbar* f) {
             VecAppend(keepSel, a);
         }
     }
+    if (len(keepSel) == 0) {
+        if (WindowTab* tab = FilterTab(f)) {
+            for (Annotation* a : tab->selectedAnnotations) {
+                VecAppend(keepSel, a);
+            }
+        }
+    }
     VecReset(f->visibleAnnots);
     for (Annotation* annot : f->annotations) {
         if (AnnotMatches(annot, f->filter)) {
@@ -508,17 +515,36 @@ static void OnListSelectionChanged(AnnotFilterToolbar* f) {
 
 static void OnFilterTextChanged(AnnotFilterToolbar* f) {
     WindowTab* tab = FilterTab(f);
-    Annotation* keep = tab ? tab->selectedAnnotation : nullptr;
     Str text = FromGpui(gp::InputValue(f->edit));
     str::ReplaceWithCopy(&f->filterText, text);
     SetAnnotFilter(f->filter, f->filterWords, f->filterText);
     LoadAnnotations(f);
     RebuildList(f);
     AppShellInvalidate(f->win);
-    int idx = keep ? VecFind(f->visibleAnnots, keep) : -1;
-    if (idx >= 0) {
-        SetCurrentSelection(f, idx);
-        return;
+    if (tab && len(tab->selectedAnnotations) > 0) {
+        Vec<Annotation*> visSel;
+        for (Annotation* a : tab->selectedAnnotations) {
+            if (VecFind(f->visibleAnnots, a) >= 0) {
+                VecAppend(visSel, a);
+            }
+        }
+        if (len(visSel) > 0) {
+            if (!tab->selectedAnnotation || VecFind(visSel, tab->selectedAnnotation) < 0) {
+                tab->selectedAnnotation = visSel[0];
+                if (IsMainWindowValidAndNotClosing(f->win)) {
+                    UpdateAnnotEditToolbar(f->win);
+                }
+            }
+            int caretIdx = VecFind(f->visibleAnnots, tab->selectedAnnotation);
+            SetCurrentSelection(f, caretIdx);
+            for (Annotation* a : visSel) {
+                int i = VecFind(f->visibleAnnots, a);
+                if (i >= 0 && !IsSelected(f, i)) {
+                    ToggleSelected(f, i);
+                }
+            }
+            return;
+        }
     }
     if (len(f->visibleAnnots) > 0) {
         SetCurrentSelection(f, 0);
@@ -550,6 +576,42 @@ bool IsFloatingAnnotListVisible(MainWindow* win) {
 
 static void AnnotFilterOpenToolWindow(AnnotFilterToolbar* f);
 
+static void SyncListSelectionFromTab(AnnotFilterToolbar* f) {
+    if (!f) {
+        return;
+    }
+    WindowTab* tab = FilterTab(f);
+    if (tab && len(tab->selectedAnnotations) > 1) {
+        int caretIdx = tab->selectedAnnotation ? VecFind(f->visibleAnnots, tab->selectedAnnotation) : -1;
+        if (caretIdx < 0) {
+            for (Annotation* a : tab->selectedAnnotations) {
+                int i = VecFind(f->visibleAnnots, a);
+                if (i >= 0) {
+                    caretIdx = i;
+                    break;
+                }
+            }
+        }
+        SetCurrentSelection(f, caretIdx);
+        for (Annotation* a : tab->selectedAnnotations) {
+            int i = VecFind(f->visibleAnnots, a);
+            if (i >= 0 && !IsSelected(f, i)) {
+                ToggleSelected(f, i);
+            }
+        }
+        return;
+    }
+    Annotation* keep = tab ? tab->selectedAnnotation : nullptr;
+    int idx = keep ? VecFind(f->visibleAnnots, keep) : -1;
+    if (idx >= 0) {
+        if (f->sel != idx || SelectedCount(f) != 1) {
+            SetCurrentSelection(f, idx);
+        }
+    } else if (f->sel >= 0 || SelectedCount(f) > 0) {
+        SetCurrentSelection(f, -1);
+    }
+}
+
 void ShowAnnotFilterWindow(MainWindow* win) {
     AnnotFilterToolbar* f = GetOrCreate(win);
     if (!f || !win->gpuiWin) {
@@ -562,6 +624,7 @@ void ShowAnnotFilterWindow(MainWindow* win) {
     StartLoadingAnnotationsForUi(win->CurrentTab());
     LoadAnnotations(f);
     RebuildList(f);
+    SyncListSelectionFromTab(f);
     f->visible = true;
     f->wantFocus = true;
     f->listFocused = false;
@@ -727,13 +790,8 @@ void UpdateAnnotFilterToolbar(MainWindow* win) {
         HideAnnotFilterWindow(win);
         return;
     }
-    if (!IsFilterFocused(f)) {
-        WindowTab* tab = FilterTab(f);
-        Annotation* keep = tab ? tab->selectedAnnotation : nullptr;
-        int idx = keep ? VecFind(f->visibleAnnots, keep) : -1;
-        if (idx >= 0 && f->sel != idx) {
-            SetCurrentSelection(f, idx);
-        }
+    if (f->selectPendingMs < 0) {
+        SyncListSelectionFromTab(f);
     }
     if (f->visible) {
         AppShellInvalidate(win);
@@ -790,6 +848,7 @@ void ApplyAnnotFilterText(MainWindow* win, Str text) {
     SetAnnotFilter(f->filter, f->filterWords, text);
     LoadAnnotations(f);
     RebuildList(f);
+    SyncListSelectionFromTab(f);
     if (f->edit) {
         gp::InputSetValue(f->edit, ToGpui(text));
     }
@@ -803,8 +862,11 @@ static int DeleteCount(AnnotFilterToolbar* f) {
     if (nSel == 0 && f->sel >= 0) {
         nSel = 1;
     }
-    if (nSel == 0 && tab && tab->selectedAnnotation) {
-        nSel = 1;
+    if (nSel == 0 && tab) {
+        nSel = len(tab->selectedAnnotations);
+        if (nSel == 0 && tab->selectedAnnotation) {
+            nSel = 1;
+        }
     }
     return nSel;
 }
@@ -827,26 +889,36 @@ static void DeleteListSelection(AnnotFilterToolbar* f) {
             VecAppend(toDelete, a);
         }
     }
-    if (len(toDelete) == 0 && tab->selectedAnnotation) {
-        VecAppend(toDelete, tab->selectedAnnotation);
+    if (len(toDelete) == 0 && tab) {
+        for (Annotation* a : tab->selectedAnnotations) {
+            VecAppend(toDelete, a);
+        }
+        if (len(toDelete) == 0 && tab->selectedAnnotation) {
+            VecAppend(toDelete, tab->selectedAnnotation);
+        }
     }
     if (len(toDelete) == 0) {
         return;
     }
-    Annotation* keepSelected = tab->selectedAnnotation;
-    if (VecContains(toDelete, keepSelected)) {
-        keepSelected = nullptr;
-    }
     MainWindow* win = f->win;
+    EngineBase* engine = tab->GetEngine();
+    bool hasOp = engine && EngineSupportsAnnotations(engine);
+    if (hasOp) {
+        EngineMupdfBeginOperation(engine, len(toDelete) > 1 ? "Delete annotations" : "Delete annotation");
+    }
     for (Annotation* annot : toDelete) {
         DetachAnnotationFromUI(annot);
         DeleteAnnotation(annot);
     }
+    if (hasOp) {
+        EngineMupdfEndOperation(engine);
+    }
     RefreshAnnotationLists(tab);
-    SetSelectedAnnotation(tab, keepSelected);
     if (IsMainWindowValidAndNotClosing(win)) {
         MainWindowRerender(win);
         ToolbarUpdateStateForWindow(win, true);
+        UpdateAnnotEditToolbar(win);
+        UpdateAnnotFilterToolbar(win);
     }
 }
 

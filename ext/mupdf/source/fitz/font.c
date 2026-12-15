@@ -308,6 +308,9 @@ struct fz_font_context
 	struct { fz_font *serif, *sans, *serif_bold, *sans_bold; } fallback[256];
 	fz_font *symbol1, *symbol2, *math, *music, *boxes;
 	fz_font *emoji;
+	fz_font *sys_symbol, *sys_math, *sys_emoji, *han_noto, *han_ext;
+	int tried_symbol1, tried_symbol2, tried_math, tried_music, tried_boxes, tried_emoji;
+	int tried_sys_symbol, tried_sys_math, tried_sys_emoji, tried_han_noto, tried_han_ext;
 };
 
 #undef __FTERRORS_H__
@@ -421,6 +424,11 @@ void fz_drop_font_context(fz_context *ctx)
 		fz_drop_font(ctx, ctx->font->music);
 		fz_drop_font(ctx, ctx->font->emoji);
 		fz_drop_font(ctx, ctx->font->boxes);
+		fz_drop_font(ctx, ctx->font->sys_symbol);
+		fz_drop_font(ctx, ctx->font->sys_math);
+		fz_drop_font(ctx, ctx->font->sys_emoji);
+		fz_drop_font(ctx, ctx->font->han_noto);
+		fz_drop_font(ctx, ctx->font->han_ext);
 		fz_free(ctx, ctx->font);
 		ctx->font = NULL;
 	}
@@ -583,11 +591,14 @@ static fz_font *fz_load_fallback_math_font(fz_context *ctx)
 {
 	const unsigned char *data;
 	int size;
-	if (!ctx->font->math)
+	if (!ctx->font->math && !ctx->font->tried_math)
 	{
+		ctx->font->tried_math = 1;
 		data = fz_lookup_noto_math_font(ctx, &size);
 		if (data)
 			ctx->font->math = fz_new_font_from_memory(ctx, NULL, data, size, 0, 0);
+		else
+			ctx->font->math = fz_load_system_fallback_font(ctx, MUPDF_SCRIPT_MATH, FZ_LANG_UNSET, 0, 0, 0);
 	}
 	return ctx->font->math;
 }
@@ -596,11 +607,14 @@ static fz_font *fz_load_fallback_music_font(fz_context *ctx)
 {
 	const unsigned char *data;
 	int size;
-	if (!ctx->font->music)
+	if (!ctx->font->music && !ctx->font->tried_music)
 	{
+		ctx->font->tried_music = 1;
 		data = fz_lookup_noto_music_font(ctx, &size);
 		if (data)
 			ctx->font->music = fz_new_font_from_memory(ctx, NULL, data, size, 0, 0);
+		else
+			ctx->font->music = fz_load_system_fallback_font(ctx, MUPDF_SCRIPT_MUSIC, FZ_LANG_UNSET, 0, 0, 0);
 	}
 	return ctx->font->music;
 }
@@ -609,11 +623,14 @@ static fz_font *fz_load_fallback_symbol1_font(fz_context *ctx)
 {
 	const unsigned char *data;
 	int size;
-	if (!ctx->font->symbol1)
+	if (!ctx->font->symbol1 && !ctx->font->tried_symbol1)
 	{
+		ctx->font->tried_symbol1 = 1;
 		data = fz_lookup_noto_symbol1_font(ctx, &size);
 		if (data)
 			ctx->font->symbol1 = fz_new_font_from_memory(ctx, NULL, data, size, 0, 0);
+		else
+			ctx->font->symbol1 = fz_load_system_fallback_font(ctx, MUPDF_SCRIPT_SYMBOLS, FZ_LANG_UNSET, 0, 0, 0);
 	}
 	return ctx->font->symbol1;
 }
@@ -622,11 +639,14 @@ static fz_font *fz_load_fallback_symbol2_font(fz_context *ctx)
 {
 	const unsigned char *data;
 	int size;
-	if (!ctx->font->symbol2)
+	if (!ctx->font->symbol2 && !ctx->font->tried_symbol2)
 	{
+		ctx->font->tried_symbol2 = 1;
 		data = fz_lookup_noto_symbol2_font(ctx, &size);
 		if (data)
 			ctx->font->symbol2 = fz_new_font_from_memory(ctx, NULL, data, size, 0, 0);
+		else
+			ctx->font->symbol2 = fz_load_system_fallback_font(ctx, MUPDF_SCRIPT_SYMBOLS2, FZ_LANG_UNSET, 0, 0, 0);
 	}
 	return ctx->font->symbol2;
 }
@@ -635,11 +655,14 @@ static fz_font *fz_load_fallback_emoji_font(fz_context *ctx)
 {
 	const unsigned char *data;
 	int size;
-	if (!ctx->font->emoji)
+	if (!ctx->font->emoji && !ctx->font->tried_emoji)
 	{
+		ctx->font->tried_emoji = 1;
 		data = fz_lookup_noto_emoji_font(ctx, &size);
 		if (data)
 			ctx->font->emoji = fz_new_font_from_memory(ctx, NULL, data, size, 0, 0);
+		else
+			ctx->font->emoji = fz_load_system_fallback_font(ctx, MUPDF_SCRIPT_EMOJI, FZ_LANG_UNSET, 0, 0, 0);
 	}
 	return ctx->font->emoji;
 }
@@ -648,11 +671,14 @@ static fz_font *fz_load_fallback_boxes_font(fz_context *ctx)
 {
 	const unsigned char *data;
 	int size;
-	if (!ctx->font->boxes)
+	if (!ctx->font->boxes && !ctx->font->tried_boxes)
 	{
+		ctx->font->tried_boxes = 1;
 		data = fz_lookup_noto_boxes_font(ctx, &size);
 		if (data)
 			ctx->font->boxes = fz_new_font_from_memory(ctx, NULL, data, size, 0, 0);
+		else
+			ctx->font->boxes = fz_load_system_fallback_font(ctx, MUPDF_SCRIPT_SYMBOLS, FZ_LANG_UNSET, 0, 0, 0);
 	}
 	return ctx->font->boxes;
 }
@@ -2185,6 +2211,45 @@ fz_encode_character_with_fallback(fz_context *ctx, fz_font *user_font, int unico
 	}
 #endif
 
+	if (script == UCDN_SCRIPT_HAN)
+	{
+		if (!ctx->font->han_noto && !ctx->font->tried_han_noto)
+		{
+			int size = 0, subfont = 0;
+			const unsigned char *data = fz_lookup_noto_font(ctx, UCDN_SCRIPT_HAN, FZ_LANG_UNSET, &size, &subfont);
+			ctx->font->tried_han_noto = 1;
+			if (data)
+			{
+				ctx->font->han_noto = fz_new_font_from_memory(ctx, NULL, data, size, subfont, 0);
+				fz_set_font_embedding(ctx, ctx->font->han_noto, 1);
+				ctx->font->han_noto->flags.cjk = 1;
+				ctx->font->han_noto->flags.cjk_lang = FZ_ADOBE_GB;
+			}
+		}
+		if (ctx->font->han_noto)
+		{
+			gid = fz_encode_character(ctx, ctx->font->han_noto, unicode);
+			if (gid > 0)
+				return *out_font = ctx->font->han_noto, gid;
+		}
+		if (!ctx->font->han_ext && !ctx->font->tried_han_ext)
+		{
+			ctx->font->tried_han_ext = 1;
+			ctx->font->han_ext = fz_load_system_fallback_font(ctx, MUPDF_SCRIPT_CJKV, FZ_LANG_UNSET, is_serif, is_bold, is_italic);
+			if (ctx->font->han_ext)
+			{
+				ctx->font->han_ext->flags.cjk = 1;
+				ctx->font->han_ext->flags.cjk_lang = FZ_ADOBE_GB;
+			}
+		}
+		if (ctx->font->han_ext)
+		{
+			gid = fz_encode_character(ctx, ctx->font->han_ext, unicode);
+			if (gid > 0)
+				return *out_font = ctx->font->han_ext, gid;
+		}
+	}
+
 	font = fz_load_fallback_math_font(ctx);
 	if (font)
 	{
@@ -2231,6 +2296,42 @@ fz_encode_character_with_fallback(fz_context *ctx, fz_font *user_font, int unico
 		gid = fz_encode_character(ctx, font, unicode);
 		if (gid > 0)
 			return *out_font = font, gid;
+	}
+
+	if (!ctx->font->sys_symbol && !ctx->font->tried_sys_symbol)
+	{
+		ctx->font->tried_sys_symbol = 1;
+		ctx->font->sys_symbol = fz_load_system_fallback_font(ctx, MUPDF_SCRIPT_SYMBOLS, FZ_LANG_UNSET, 0, 0, 0);
+	}
+	if (ctx->font->sys_symbol)
+	{
+		gid = fz_encode_character(ctx, ctx->font->sys_symbol, unicode);
+		if (gid > 0)
+			return *out_font = ctx->font->sys_symbol, gid;
+	}
+
+	if (!ctx->font->sys_math && !ctx->font->tried_sys_math)
+	{
+		ctx->font->tried_sys_math = 1;
+		ctx->font->sys_math = fz_load_system_fallback_font(ctx, MUPDF_SCRIPT_MATH, FZ_LANG_UNSET, 0, 0, 0);
+	}
+	if (ctx->font->sys_math)
+	{
+		gid = fz_encode_character(ctx, ctx->font->sys_math, unicode);
+		if (gid > 0)
+			return *out_font = ctx->font->sys_math, gid;
+	}
+
+	if (!ctx->font->sys_emoji && !ctx->font->tried_sys_emoji)
+	{
+		ctx->font->tried_sys_emoji = 1;
+		ctx->font->sys_emoji = fz_load_system_fallback_font(ctx, MUPDF_SCRIPT_EMOJI, FZ_LANG_UNSET, 0, 0, 0);
+	}
+	if (ctx->font->sys_emoji)
+	{
+		gid = fz_encode_character(ctx, ctx->font->sys_emoji, unicode);
+		if (gid > 0)
+			return *out_font = ctx->font->sys_emoji, gid;
 	}
 
 	font = fz_new_base14_font(ctx, "Symbol");

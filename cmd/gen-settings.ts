@@ -710,7 +710,7 @@ const claudeCode: Field[] = [
 const antiGravity: Field[] = [
   field("Model", Str, "gemini-3.8-flash-medium", "Antigravity model ID for --model (e.g. gemini-3.8-flash-medium)"),
   field("Models", Str, "", "extra Antigravity model IDs for the dropdown, comma-separated"),
-  field("Effort", Int, 1, "Antigravity effort level: 0=Low, 1=Medium, 2=High, 3=Max"),
+  field("Effort", Int, 1, "Antigravity effort level: 0=Low, 1=Medium, 2=High, 3=XHigh, 4=Max"),
   field(
     "AutoApprove",
     Bool,
@@ -1046,6 +1046,12 @@ const annotations: Field[] = [
     0,
     "font size of the card that shows an annotation's text when it is clicked, in pixels; " +
       "0 uses UIFontSize. Not scaled by the display scaling",
+  ).ver("3.7"),
+  field(
+    "PopupOpacity",
+    Int,
+    100,
+    "opacity of the text annotation editing and popup box in percent (10-100); 100 is fully opaque",
   ).ver("3.7"),
 ];
 

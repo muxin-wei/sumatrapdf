@@ -182,7 +182,7 @@ static CRITICAL_SECTION cs_fonts;
 
 // cache of font names that failed to load, to avoid repeated lookups
 // names are stored 0-separated in gFontsFailedToLoad
-static char gFontsFailedToLoad[256];
+static char gFontsFailedToLoad[1024];
 static int gFontsFailedToLoadLen = 0;
 
 static int is_font_failed(const char* name) {
@@ -696,19 +696,18 @@ static void create_system_font_list(fz_context* ctx) {
         fz_warn(ctx, "couldn't find any usable system fonts");
     }
 
-#ifdef NOCJKFONT
     {
-        // If no CJK fallback font is builtin but one has been shipped separately (in the same
-        // directory as the main executable), add it to the list of loadable system fonts
+        // Add CJK fallback fonts shipped next to the executable if present.
         WCHAR szFile[MAX_PATH], *lpFileName;
         szFile[0] = '\0';
         GetModuleFileName(CURRENT_HMODULE, szFontDir, MAX_PATH);
         szFontDir[nelem(szFontDir) - 1] = '\0';
         GetFullPathNameW(szFontDir, MAX_PATH, szFile, &lpFileName);
+        lstrcpyn(lpFileName, L"DroidSansFallbackFull.ttf", szFile + MAX_PATH - lpFileName);
+        extend_system_font_list(ctx, szFile);
         lstrcpyn(lpFileName, L"DroidSansFallback.ttf", szFile + MAX_PATH - lpFileName);
         extend_system_font_list(ctx, szFile);
     }
-#endif
 
 #ifdef DEBUG
     // allow to overwrite system fonts for debugging purposes
@@ -887,7 +886,8 @@ ExitNoFree:
         return NULL;
     }
     buffer = load_and_cache_font(ctx, found, orig_name);
-    int use_glyph_bbox = !streq(found->full_name, "DroidSansFallback");
+    int use_glyph_bbox =
+        !streq(found->full_name, "DroidSansFallback") && !streq(found->full_name, "DroidSansFallbackFull");
     fz_try(ctx) {
         // not flagged ft_substitute: pdf_load_substitute_font() does that for a
         // PDF, and a flagged font can't be embedded in a free text appearance (#6198)
@@ -956,64 +956,67 @@ static fz_font* load_windows_font(fz_context* ctx, const char* fontname, int bol
     return font;
 }
 
+static fz_font* load_first_windows_font(fz_context* ctx, const char* const* names, int count) {
+    for (int i = 0; i < count; i++) {
+        if (!names[i]) {
+            continue;
+        }
+        fz_font* font = load_windows_font_by_name(ctx, names[i], 0);
+        if (font) {
+            return font;
+        }
+    }
+    return NULL;
+}
+
 static fz_font* load_windows_cjk_font(fz_context* ctx, const char* fontname, int ros, int serif) {
     fz_font* font = NULL;
 
     /* try to find a matching system font before falling back to an approximate one */
-    font = load_windows_font_by_name(ctx, fontname, 0);
-    if (font) return font;
-
-    /* try to fall back to a reasonable system font */
-    fz_try(ctx) {
-        if (serif) {
-            switch (ros) {
-                case FZ_ADOBE_CNS:
-                    font = load_windows_font_by_name(ctx, "MingLiU", 0);
-                    break;
-                case FZ_ADOBE_GB:
-                    font = load_windows_font_by_name(ctx, "SimSun", 0);
-                    break;
-                case FZ_ADOBE_JAPAN:
-                    font = load_windows_font_by_name(ctx, "MS-Mincho", 0);
-                    break;
-                case FZ_ADOBE_KOREA:
-                    font = load_windows_font_by_name(ctx, "Batang", 0);
-                    break;
-                default:
-                    fz_throw(ctx, FZ_ERROR_GENERIC, "invalid serif ros");
-            }
-        } else {
-            switch (ros) {
-                case FZ_ADOBE_CNS:
-                    font = load_windows_font_by_name(ctx, "DFKaiShu-SB-Estd-BF", 0);
-                    break;
-                case FZ_ADOBE_GB:
-                    font = load_windows_font_by_name(ctx, "KaiTi", 0);
-                    if (!font) {
-                        font = load_windows_font_by_name(ctx, "KaiTi_GB2312", 0);
-                    }
-                    break;
-                case FZ_ADOBE_JAPAN:
-                    font = load_windows_font_by_name(ctx, "MS-Gothic", 0);
-                    break;
-                case FZ_ADOBE_KOREA:
-                    font = load_windows_font_by_name(ctx, "Gulim", 0);
-                    break;
-                default:
-                    fz_throw(ctx, FZ_ERROR_GENERIC, "invalid sans-serif ros");
-            }
-        }
-    }
-    fz_catch(ctx) {
-#ifdef NOCJKFONT
-        /* If no CJK fallback font is builtin, maybe one has been shipped separately */
-        font = load_windows_font_by_name(ctx, "DroidSansFallback", 0);
-#else
-        fz_rethrow(ctx);
-#endif
+    if (fontname && *fontname) {
+        font = load_windows_font_by_name(ctx, fontname, 0);
+        if (font) return font;
     }
 
-    return font;
+    static const char* const cnsSerif[] = {
+        "MingLiU",        "PMingLiU",    "MicrosoftJhengHei",     "SimSun",
+        "MicrosoftYaHei", "SimSun-ExtB", "DroidSansFallbackFull", "DroidSansFallback"};
+    static const char* const cnsSans[] = {
+        "DFKaiShu-SB-Estd-BF", "MicrosoftJhengHei",     "MingLiU",          "MicrosoftYaHei", "SimSun",
+        "SimSun-ExtB",         "DroidSansFallbackFull", "DroidSansFallback"};
+    static const char* const gbSerif[] = {
+        "SimSun",           "NSimSun", "MicrosoftYaHei", "MicrosoftJhengHei", "SimSun-ExtB", "DroidSansFallbackFull",
+        "DroidSansFallback"};
+    static const char* const gbSans[] = {
+        "KaiTi",       "KaiTi_GB2312",          "MicrosoftYaHei",   "SimSun", "MicrosoftJhengHei",
+        "SimSun-ExtB", "DroidSansFallbackFull", "DroidSansFallback"};
+    static const char* const jpSerif[] = {
+        "YuMincho-Regular", "YuMincho", "MS-Mincho",      "YuGothic-Regular",      "MS-Gothic",
+        "Meiryo",           "SimSun",   "MicrosoftYaHei", "DroidSansFallbackFull", "DroidSansFallback"};
+    static const char* const jpSans[] = {"YuGothic-Regular", "MS-Gothic", "Meiryo",
+                                         "MicrosoftYaHei",   "SimSun",    "DroidSansFallbackFull",
+                                         "DroidSansFallback"};
+    static const char* const krSerif[] = {
+        "Batang", "MalgunGothic", "Gulim", "SimSun", "MicrosoftYaHei", "DroidSansFallbackFull", "DroidSansFallback"};
+    static const char* const krSans[] = {
+        "MalgunGothic", "Gulim", "Batang", "MicrosoftYaHei", "SimSun", "DroidSansFallbackFull", "DroidSansFallback"};
+
+    switch (ros) {
+        case FZ_ADOBE_CNS:
+            return serif ? load_first_windows_font(ctx, cnsSerif, (int)nelem(cnsSerif))
+                         : load_first_windows_font(ctx, cnsSans, (int)nelem(cnsSans));
+        case FZ_ADOBE_GB:
+            return serif ? load_first_windows_font(ctx, gbSerif, (int)nelem(gbSerif))
+                         : load_first_windows_font(ctx, gbSans, (int)nelem(gbSans));
+        case FZ_ADOBE_JAPAN:
+            return serif ? load_first_windows_font(ctx, jpSerif, (int)nelem(jpSerif))
+                         : load_first_windows_font(ctx, jpSans, (int)nelem(jpSans));
+        case FZ_ADOBE_KOREA:
+            return serif ? load_first_windows_font(ctx, krSerif, (int)nelem(krSerif))
+                         : load_first_windows_font(ctx, krSans, (int)nelem(krSans));
+        default:
+            return load_first_windows_font(ctx, gbSans, (int)nelem(gbSans));
+    }
 }
 #endif
 
@@ -1070,26 +1073,116 @@ static fz_font* load_windows_fallback_font(fz_context* ctx, int script, int lang
         case UCDN_SCRIPT_TIBETAN: {
             font_name = "MicrosoftSansSerif";
         } break;
-        case UCDN_SCRIPT_HAN:
-        case UCDN_SCRIPT_BOPOMOFO: {
-            font_name = "MicrosoftYaHei";
-            if (bold) {
-                font_name = "MicrosoftYaHei-Bold";
+        case UCDN_SCRIPT_BOPOMOFO:
+            language = FZ_LANG_zh_Hant;
+            /* fall through */
+        case UCDN_SCRIPT_HAN: {
+            if (language == FZ_LANG_zh_Hant) {
+                if (bold) {
+                    static const char* const boldHant[] = {"MicrosoftJhengHei-Bold", "MicrosoftJhengHeiBold",
+                                                           "MicrosoftJhengHei",      "MingLiU",
+                                                           "MicrosoftYaHei-Bold",    "MicrosoftYaHei"};
+                    return load_first_windows_font(ctx, boldHant, (int)nelem(boldHant));
+                }
+                if (serif) {
+                    static const char* const serifHant[] = {"MingLiU", "PMingLiU", "MicrosoftJhengHei", "SimSun",
+                                                            "MicrosoftYaHei"};
+                    return load_first_windows_font(ctx, serifHant, (int)nelem(serifHant));
+                }
+                static const char* const sansHant[] = {"MicrosoftJhengHei", "MingLiU", "MicrosoftYaHei", "SimSun"};
+                return load_first_windows_font(ctx, sansHant, (int)nelem(sansHant));
             }
-        } break;
+            if (language == FZ_LANG_ja) {
+                if (bold) {
+                    static const char* const boldJa[] = {"YuGothic-Bold", "Meiryo-Bold", "YuGothic-Regular",
+                                                         "MS-Gothic", "Meiryo"};
+                    return load_first_windows_font(ctx, boldJa, (int)nelem(boldJa));
+                }
+                if (serif) {
+                    static const char* const serifJa[] = {"YuMincho-Regular", "YuMincho",  "MS-Mincho",
+                                                          "YuGothic-Regular", "MS-Gothic", "Meiryo"};
+                    return load_first_windows_font(ctx, serifJa, (int)nelem(serifJa));
+                }
+                static const char* const sansJa[] = {"YuGothic-Regular", "MS-Gothic", "Meiryo"};
+                return load_first_windows_font(ctx, sansJa, (int)nelem(sansJa));
+            }
+            if (language == FZ_LANG_ko) {
+                if (bold) {
+                    static const char* const boldKo[] = {"MalgunGothicBold", "MalgunGothic-Bold", "MalgunGothic",
+                                                         "Batang", "Gulim"};
+                    return load_first_windows_font(ctx, boldKo, (int)nelem(boldKo));
+                }
+                if (serif) {
+                    static const char* const serifKo[] = {"Batang", "MalgunGothic", "Gulim"};
+                    return load_first_windows_font(ctx, serifKo, (int)nelem(serifKo));
+                }
+                static const char* const sansKo[] = {"MalgunGothic", "Gulim", "Batang"};
+                return load_first_windows_font(ctx, sansKo, (int)nelem(sansKo));
+            }
+            if (bold) {
+                static const char* const boldHans[] = {"MicrosoftYaHei-Bold", "MicrosoftYaHeiBold",
+                                                       "MicrosoftYaHei",      "SimSun",
+                                                       "MicrosoftJhengHei",   "SimSun-ExtB"};
+                return load_first_windows_font(ctx, boldHans, (int)nelem(boldHans));
+            }
+            if (serif) {
+                static const char* const serifHans[] = {"SimSun", "NSimSun", "MicrosoftYaHei", "MicrosoftJhengHei",
+                                                        "SimSun-ExtB"};
+                return load_first_windows_font(ctx, serifHans, (int)nelem(serifHans));
+            }
+            static const char* const sansHans[] = {"MicrosoftYaHei", "SimSun", "MicrosoftJhengHei", "SimSun-ExtB"};
+            return load_first_windows_font(ctx, sansHans, (int)nelem(sansHans));
+        }
         case UCDN_SCRIPT_HIRAGANA:
         case UCDN_SCRIPT_KATAKANA: {
-            font_name = "YuGothic-Regular";
             if (bold) {
-                font_name = "YuGothic-Bold";
+                static const char* const boldKana[] = {"YuGothic-Bold", "Meiryo-Bold", "YuGothic-Regular",
+                                                       "MS-Gothic",     "Meiryo",      "MicrosoftYaHei"};
+                return load_first_windows_font(ctx, boldKana, (int)nelem(boldKana));
             }
-        } break;
+            if (serif) {
+                static const char* const serifKana[] = {"YuMincho-Regular", "YuMincho",  "MS-Mincho",
+                                                        "YuGothic-Regular", "MS-Gothic", "Meiryo",
+                                                        "MicrosoftYaHei"};
+                return load_first_windows_font(ctx, serifKana, (int)nelem(serifKana));
+            }
+            static const char* const sansKana[] = {"YuGothic-Regular", "MS-Gothic", "Meiryo", "MicrosoftYaHei"};
+            return load_first_windows_font(ctx, sansKana, (int)nelem(sansKana));
+        }
         case UCDN_SCRIPT_HANGUL: {
-            font_name = "MalgunGothic";
             if (bold) {
-                font_name = "MalgunGothicBold";
+                static const char* const boldHangul[] = {"MalgunGothicBold", "MalgunGothic-Bold", "MalgunGothic",
+                                                         "Batang", "Gulim"};
+                return load_first_windows_font(ctx, boldHangul, (int)nelem(boldHangul));
             }
-        } break;
+            if (serif) {
+                static const char* const serifHangul[] = {"Batang", "MalgunGothic", "Gulim"};
+                return load_first_windows_font(ctx, serifHangul, (int)nelem(serifHangul));
+            }
+            static const char* const sansHangul[] = {"MalgunGothic", "Gulim", "Batang"};
+            return load_first_windows_font(ctx, sansHangul, (int)nelem(sansHangul));
+        }
+        case MUPDF_SCRIPT_CJKV: {
+            static const char* const cjkv[] = {"SimSun-ExtB",   "SimSun-ExtG",           "MingLiU-ExtB",
+                                               "PMingLiU-ExtB", "DroidSansFallbackFull", "DroidSansFallback",
+                                               "MicrosoftYaHei"};
+            return load_first_windows_font(ctx, cjkv, (int)nelem(cjkv));
+        }
+        case MUPDF_SCRIPT_MATH: {
+            static const char* const math[] = {"CambriaMath", "SegoeUISymbol"};
+            return load_first_windows_font(ctx, math, (int)nelem(math));
+        }
+        case MUPDF_SCRIPT_SYMBOLS:
+        case MUPDF_SCRIPT_SYMBOLS2:
+        case MUPDF_SCRIPT_MUSIC:
+        case UCDN_SCRIPT_BRAILLE: {
+            static const char* const syms[] = {"SegoeUISymbol", "CambriaMath", "SegoeUIEmoji"};
+            return load_first_windows_font(ctx, syms, (int)nelem(syms));
+        }
+        case MUPDF_SCRIPT_EMOJI: {
+            static const char* const emoji[] = {"SegoeUIEmoji", "SegoeUISymbol"};
+            return load_first_windows_font(ctx, emoji, (int)nelem(emoji));
+        }
         case UCDN_SCRIPT_ETHIOPIC: {
             font_name = "NyalaSemiBold";
         } break;
@@ -1113,8 +1206,6 @@ static fz_font* load_windows_fallback_font(fz_context* ctx, int script, int lang
         } break;
         // per chatgpt Times New Roman is closest to Noto Serif
         case UCDN_SCRIPT_LATIN:
-        // case UCDN_SCRIPT_GREEK:
-        // case UCDN_SCRIPT_CYRILLIC:
         case UCDN_SCRIPT_COMMON:
         case UCDN_SCRIPT_INHERITED:
         case UCDN_SCRIPT_UNKNOWN: {
@@ -1138,6 +1229,9 @@ static fz_font* load_windows_fallback_font(fz_context* ctx, int script, int lang
 
     /* try to find a matching system font before falling back to an approximate one */
     font = load_windows_font_by_name(ctx, font_name, 0);
+    if (!font && (script == UCDN_SCRIPT_COMMON || script == UCDN_SCRIPT_INHERITED || script == UCDN_SCRIPT_UNKNOWN)) {
+        font = load_windows_font_by_name(ctx, "SegoeUISymbol", 0);
+    }
     return font;
 }
 
@@ -1316,6 +1410,18 @@ static unsigned int fallback_rune(int script) {
         case UCDN_SCRIPT_HAN:
         case UCDN_SCRIPT_BOPOMOFO:
             return 0x4e00;
+        case MUPDF_SCRIPT_MATH:
+            return 0x2211;
+        case MUPDF_SCRIPT_MUSIC:
+            return 0x266a;
+        case MUPDF_SCRIPT_SYMBOLS:
+            return 0x2605;
+        case MUPDF_SCRIPT_SYMBOLS2:
+            return 0x25a0;
+        case MUPDF_SCRIPT_EMOJI:
+            return 0x1f600;
+        case MUPDF_SCRIPT_CJKV:
+            return 0x20000;
         default:
             return 0x0041;
     }

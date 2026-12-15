@@ -117,6 +117,27 @@ static void PaintPopupBg(AnnotTextPopup*, VirtHostPaintEvent* ev) {
     ev->gfx->FillRoundedRect(ev->clientRect, radius, PopupBg(), ThemeEdgeColor());
 }
 
+static void ApplyPopupOpacity(HWND hwnd, int percent) {
+    if (!hwnd) {
+        return;
+    }
+    LONG_PTR ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+    if (percent >= 100) {
+        if (ex & WS_EX_LAYERED) {
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex & ~WS_EX_LAYERED);
+            SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
+                         SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+        }
+        return;
+    }
+    int clamped = std::clamp(percent, kAnnotPopupOpacityMin, 100);
+    if (!(ex & WS_EX_LAYERED)) {
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex | WS_EX_LAYERED);
+    }
+    BYTE alpha = (BYTE)(((clamped * 255) + 50) / 100);
+    SetLayeredWindowAttributes(hwnd, 0, alpha, LWA_ALPHA);
+}
+
 static void PostedHidePopup(MainWindow* win) {
     AnnotTextPopup* popup = win ? win->annotTextPopup : nullptr;
     // clicking a second annotation kills the focus of the first card and then
@@ -405,6 +426,7 @@ bool ShowAnnotationTextPopup(MainWindow* win, Annotation* annot) {
     }
     // the card has the whole text; the one-line tooltip would cover it
     win->DeleteToolTip();
+    ApplyPopupOpacity(popup->host->native, GetAnnotPopupOpacity());
     popup->host->Show(true);
     popup->host->Invalidate(false);
     SetActiveWindow(popup->host->native);
